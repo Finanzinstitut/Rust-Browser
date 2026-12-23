@@ -19,6 +19,8 @@ jobs:
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: "target\n~/.cargo/registry", key: "windows-${{ hashFiles('Cargo.lock') }}" }
       - run: cargo build --release -p oxide-desktop
       - name: Bedienen und fotografieren
         shell: pwsh
@@ -29,8 +31,12 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_AVD_HOME: /home/runner/avd
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: "target\n~/.cargo/registry\n~/.cargo/bin/cargo-ndk", key: "android-${{ hashFiles('Cargo.lock') }}" }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
       - uses: gradle/actions/setup-gradle@v4
@@ -42,7 +48,8 @@ jobs:
           rustup target add aarch64-linux-android x86_64-linux-android
           sdk=$ANDROID_HOME/cmdline-tools/latest/bin
           (yes || true) | $sdk/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" emulator platform-tools "system-images;android-36;google_apis;x86_64" > /dev/null &
-          cargo install cargo-ndk --locked & wait
+          [ -x ~/.cargo/bin/cargo-ndk ] || cargo install cargo-ndk --locked & wait
+          mkdir -p $ANDROID_AVD_HOME
           echo no | $sdk/avdmanager create avd -n px -k "system-images;android-36;google_apis;x86_64" -d pixel_7
       - run: gradle -p android assembleRelease -Pabis=arm64-v8a,x86_64
       - name: Bedienen und fotografieren
