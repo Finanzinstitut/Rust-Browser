@@ -97,6 +97,7 @@ fun OxideUi(browser: Browser) = BoxWithConstraints(Modifier.fillMaxSize().backgr
     val haptic = LocalHapticFeedback.current
     val backdrop = rememberBackdrop()
     val width = constraints.maxWidth.toFloat()
+    val height = constraints.maxHeight.toFloat()
     val gap = with(density) { GAP.toPx() }
 
     val swipe = remember { Animatable(0f) }
@@ -169,7 +170,7 @@ fun OxideUi(browser: Browser) = BoxWithConstraints(Modifier.fillMaxSize().backgr
     AnimatedVisibility(sheet == null && browser.fullscreen == null, Modifier.fillMaxSize(), enter = fadeIn() + slideInVertically(bouncy()) { it / 8 }, exit = fadeOut() + slideOutVertically { it / 8 }) {
         Box(Modifier.fillMaxSize()) {
             BottomBar(
-                browser, backdrop, constraints.maxHeight.toFloat(), ::show,
+                browser, backdrop, height, ::show,
                 onSwipe = { dx ->
                     val i = browser.tabs.indexOf(browser.current)
                     val blocked = (dx + swipe.value > 0 && i == 0) || (dx + swipe.value < 0 && i == browser.tabs.lastIndex)

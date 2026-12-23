@@ -321,7 +321,7 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
         if (fullscreen != null) return callback.onCustomViewHidden()
         fullscreen = view
         fullscreenCallback = callback
-        activity.setImmersive(true)
+        activity.videoMode(true)
     }
 
     fun hideFullscreen() {
@@ -329,7 +329,7 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
         fullscreen = null
         fullscreenCallback?.onCustomViewHidden()
         fullscreenCallback = null
-        activity.setImmersive(false)
+        activity.videoMode(false)
     }
 
     fun destroy() = tabs.forEach(::drop)

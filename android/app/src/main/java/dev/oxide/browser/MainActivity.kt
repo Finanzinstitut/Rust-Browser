@@ -159,7 +159,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Vollbildvideo: alle Leisten weg, Drehung nach Sensor. */
-    fun setImmersive(on: Boolean) {
+    fun videoMode(on: Boolean) {
         requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         if (on) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
