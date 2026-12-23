@@ -15,7 +15,7 @@
 * { box-sizing: border-box; margin: 0; }
 html, body { height: 100%; overflow: hidden; background: transparent; color: var(--fg); font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; user-select: none; -webkit-font-smoothing: antialiased; }
 /* Tönung über dem Acryl von Windows; hält die Leiste auch ohne Transparenzeffekte lesbar. */
-body { background: rgba(20,15,32,.62); } .light body { background: rgba(244,239,253,.62); }
+body { background: rgba(20,15,32,.78); } .light body { background: rgba(244,239,253,.7); }
 body.solid { background: radial-gradient(120% 200% at 10% -40%, #3a2350 0, transparent 60%), radial-gradient(90% 200% at 95% -30%, #4d2433 0, transparent 60%), var(--bg); }
 .light body.solid { background: radial-gradient(120% 200% at 10% -40%, #d9c8ff 0, transparent 60%), radial-gradient(90% 200% at 95% -30%, #ffd6c7 0, transparent 60%), var(--bg); }
 button, input, select { font: inherit; color: inherit; background: none; border: 0; outline: 0; }

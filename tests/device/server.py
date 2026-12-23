@@ -5,9 +5,9 @@ import http.server, sys, urllib.parse
 
 PAGE = """<!doctype html><html lang=de><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Oxide-Testseite</title>
 <style>body{margin:0;font:18px/1.6 system-ui;background:#fdf6ec;color:#2b2238}header{background:linear-gradient(120deg,#ff7a5c,#a55bff);color:#fff;padding:26px 24px 60px}
-main{padding:20px 24px}p{max-width:60ch}.ad-banner,.adsbygoogle{background:red;height:90px}li{margin:4px 0}input{display:block;font:inherit;padding:10px;margin:8px 0}</style>
+main{padding:20px 24px}p{max-width:60ch}.ad_banner,.ad-slot{background:red;height:90px}li{margin:4px 0}input{display:block;font:inherit;padding:10px;margin:8px 0}</style>
 <header><h1>Oxide-Testseite</h1>Der farbige Kopf muss bis ganz oben reichen.</header>
-<main><ul id=out></ul><div class="ad-banner" id=banner>WERBUNG</div><ins class="adsbygoogle" style="display:block">WERBUNG</ins>
+<main><ul id=out></ul><div class="ad_banner" id=banner>WERBUNG</div><div class="ad-slot">WERBUNG</div>
 <form onsubmit="return false"><input name=user autocomplete=username placeholder=Name><input type=password autocomplete=current-password placeholder=Passwort><button>Anmelden</button></form>
 <a href="/zwei">Zweite Seite</a><div id=text></div></main><script>
 const r={},say=(k,v)=>{r[k]=v;const l=document.createElement('li');l.textContent=k+': '+v;out.append(l)};
