@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event_loop::{EventLoop, EventLoopProxy};
-use tao::window::{Fullscreen, ResizeDirection, Window, WindowBuilder};
+use tao::window::{Fullscreen, ResizeDirection, Theme, Window, WindowBuilder};
 use wry::http::{Request, Response};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
@@ -120,13 +120,19 @@ impl App {
             .ok_or("Kein Datenordner gefunden")?;
         let core = Arc::new(Core::open(&dir)?);
         let settings = core.call("settings", &json!({}))?;
-        let size = |k: &str, d: f64| settings["window"][k].as_f64().unwrap_or(d);
+        // Nie größer als der Bildschirm; die Taskleiste bleibt frei.
+        let screen = event_loop.primary_monitor().map(|m| m.size().to_logical::<f64>(m.scale_factor()));
+        let screen = screen.unwrap_or(LogicalSize::new(1920.0, 1080.0));
+        let room = LogicalSize::new((screen.width - 48.0).max(640.0), (screen.height - 96.0).max(420.0));
+        let w = settings["window"]["w"].as_f64().unwrap_or(1280.0).min(room.width);
+        let h = settings["window"]["h"].as_f64().unwrap_or(820.0).min(room.height);
 
         let mut builder = WindowBuilder::new()
             .with_title("Oxide")
             .with_decorations(false)
             .with_transparent(cfg!(windows))
-            .with_inner_size(LogicalSize::new(size("w", 1280.0), size("h", 820.0)))
+            .with_inner_size(LogicalSize::new(w, h))
+            .with_position(LogicalPosition::new((screen.width - w) / 2.0, ((screen.height - 48.0 - h) / 2.0).max(0.0)))
             .with_min_inner_size(LogicalSize::new(640.0, 420.0))
             .with_maximized(settings["window"]["max"].as_bool().unwrap_or(false));
         #[cfg(windows)]
@@ -154,7 +160,7 @@ impl App {
                 let _ = ipc.send_event(Event::Ui(r.into_body()));
             })
             .with_bounds(placeholder());
-        let ui = child(ui, &window)?;
+        let ui = child(shared_options(ui), &window)?;
 
         let mut app = App {
             me: Weak::new(),
@@ -361,7 +367,6 @@ impl App {
         let builder = WebViewBuilder::new_with_web_context(&mut self.context)
             .with_visible(false)
             .with_devtools(true)
-            .with_autoplay(false)
             .with_general_autofill_enabled(false)
             .with_hotkeys_zoom(true)
             .with_initialization_script(format!(
@@ -420,7 +425,7 @@ impl App {
                 NewWindowResponse::Deny
             })
             .with_bounds(placeholder());
-        let view = child(builder, &self.window)?;
+        let view = child(shared_options(builder), &self.window)?;
         #[cfg(windows)]
         let hooks = crate::win::Hooks::attach(&view, id, self.core.clone(), self.proxy.clone(), gesture).map_err(err)?;
         let t = self.tab(id).ok_or("Tab geschlossen")?;
@@ -697,6 +702,8 @@ impl App {
                 self.relayout();
                 let _ = self.ui.focus();
             }
+            // Hell oder dunkel für den Acryl-Hintergrund von Windows.
+            "theme" => self.window.set_theme(Some(if a["light"].as_bool() == Some(true) { Theme::Light } else { Theme::Dark })),
             "focus_ui" => self.ui.focus().map_err(err)?,
             "focus_page" => self.focus_page(),
             "win_min" => self.window.set_minimized(true),
@@ -778,6 +785,20 @@ impl App {
 /// Größe bis zum ersten `relayout`; X11 lehnt Fenster der Größe 0 ab.
 fn placeholder() -> Rect {
     Rect { position: LogicalPosition::new(0.0, 0.0).into(), size: LogicalSize::new(100.0, 100.0).into() }
+}
+
+/// WebView2 lehnt eine zweite Webview im selben Profil ab, wenn ihre Startoptionen abweichen;
+/// Oberfläche und Seiten müssen sie deshalb teilen. Ersetzt außerdem die Vorgabe von wry, die den
+/// Phishing-Schutz (SmartScreen) abschaltet und Autoplay erlaubt.
+fn shared_options(builder: WebViewBuilder) -> WebViewBuilder {
+    #[cfg(windows)]
+    let builder = {
+        use wry::WebViewBuilderExtWindows;
+        builder.with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=user-gesture-required")
+    };
+    #[cfg(not(windows))]
+    let builder = builder.with_autoplay(false);
+    builder
 }
 
 fn child(builder: WebViewBuilder, window: &Window) -> Result<WebView, String> {

@@ -721,7 +721,9 @@ addEventListener('mousedown', e => {
 const light = matchMedia('(prefers-color-scheme: light)');
 function applyTheme() {
     const t = settings.theme ?? 'dark';
-    document.documentElement.classList.toggle('light', t === 'light' || (t === 'auto' && light.matches));
+    const on = t === 'light' || (t === 'auto' && light.matches);
+    document.documentElement.classList.toggle('light', on);
+    host('theme', { light: on });
 }
 light.onchange = applyTheme;
 let first = true;
