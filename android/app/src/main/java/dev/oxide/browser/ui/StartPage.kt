@@ -36,9 +36,10 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,7 +73,7 @@ half4 main(float2 p) {
     c += blob(uv, float2(.65 + .16 * sin(time * .13), .9 + .05 * cos(time * .2)) - pull, .66, half3(.2, .32, 1.));
     c += blob(uv, float2(.1 + .1 * cos(time * .16), .78 + .07 * sin(time * .27)) - pull * 1.4, .45, half3(.05, .75, .66)) * .6;
     half3 dark = half3(.066, .05, .11) + c * .62;
-    half3 bright = half3(.955, .935, .99) - (half3(1.) - c) * .0 - (max(max(c.r, c.g), c.b) - c) * .42;
+    half3 bright = half3(.955, .935, .99) - (max(max(c.r, c.g), c.b) - c) * .42;
     float noise = fract(sin(dot(p, float2(12.99, 78.23))) * 43758.5) - .5;
     return half4(mix(dark, bright, light) + half(noise * .012), 1.);
 }
@@ -84,21 +85,28 @@ private class Aurora {
     val brush = ShaderBrush(shader)
 }
 
-/** Lebendiger Hintergrund, der dem Finger leicht folgt. */
-fun Modifier.aurora(): Modifier = composed {
+/** Lebendiger Hintergrund, der dem Finger leicht folgt; hinter einer offenen Ebene steht er still. */
+fun Modifier.aurora(running: Boolean): Modifier = composed {
     val p = LocalPalette.current
     if (Build.VERSION.SDK_INT < 33) {
         return@composed background(p.ink).background(Brush.linearGradient(Hot.map { it.copy(alpha = .35f) }))
     }
     val aurora = remember { Aurora() }
-    var time by remember { mutableFloatStateOf(0f) }
+    var time by remember { mutableFloatStateOf(20f) }
     var touch by remember { mutableStateOf(Offset(.5f, .5f)) }
     var target by remember { mutableStateOf(Offset(.5f, .5f)) }
-    LaunchedEffect(Unit) {
-        val start = withFrameMillis { it }
-        while (true) withFrameMillis {
-            time = (it - start) / 1000f + 20f
-            touch += (target - touch) * .05f
+    LaunchedEffect(running) {
+        if (!running) return@LaunchedEffect
+        var last = withFrameMillis { it }
+        while (true) {
+            withFrameMillis {
+                val dt = (it - last).coerceAtMost(100)
+                last = it
+                time += dt / 1000f
+                touch += (target - touch) * (dt * .006f).coerceAtMost(1f)
+            }
+            // So langsam, dass 30 Bilder je Sekunde reichen, solange er keinem Finger folgt.
+            if ((target - touch).getDistance() < .004f) delay(24)
         }
     }
     pointerInput(Unit) {
@@ -118,8 +126,10 @@ fun Modifier.aurora(): Modifier = composed {
 }
 
 @Composable
-fun StartPage(browser: Browser) = Box(Modifier.fillMaxSize().aurora()) {
+fun StartPage(browser: Browser) = Box(Modifier.fillMaxSize().aurora(browser.sheet == null)) {
     val p = LocalPalette.current
+    // Quer ist für Uhr und zwei Reihen kein Platz über der Leiste.
+    val low = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < 520.dp
     var sites by remember { mutableStateOf<List<JSONObject>?>(null) }
     LaunchedEffect(Unit) { sites = Native.list("top_sites", "limit" to 8) }
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -127,13 +137,13 @@ fun StartPage(browser: Browser) = Box(Modifier.fillMaxSize().aurora()) {
         Clock()
         val hour = LocalTime.now().hour
         Text(if (hour < 5) "Gute Nacht" else if (hour < 11) "Guten Morgen" else if (hour < 18) "Guten Tag" else "Guten Abend", color = p.dim, fontSize = 17.sp)
-        Spacer(Modifier.height(44.dp))
+        Spacer(Modifier.height(if (low) 16.dp else 44.dp))
         val list = sites
         if (list != null && list.isEmpty()) {
             GlassButton("Aus anderem Browser übernehmen", Modifier.enter(1), primary = true) { browser.sheet = Sheet.Import }
         }
-        list.orEmpty().chunked(4).forEachIndexed { row, group ->
-            Row(Modifier.fillMaxWidth().widthIn(max = 460.dp).padding(bottom = 18.dp), Arrangement.SpaceEvenly) {
+        list.orEmpty().take(if (low) 4 else 8).chunked(4).forEachIndexed { row, group ->
+            Row(Modifier.widthIn(max = 460.dp).fillMaxWidth().padding(bottom = 18.dp), Arrangement.SpaceEvenly) {
                 group.forEachIndexed { i, s ->
                     val url = s.getString("url")
                     val name = hostOf(url)

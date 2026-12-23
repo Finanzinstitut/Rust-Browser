@@ -1,18 +1,21 @@
 package dev.oxide.browser.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -26,6 +29,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -41,6 +45,7 @@ import dev.oxide.browser.CoreError
 import dev.oxide.browser.Native
 import dev.oxide.browser.Sheet
 import dev.oxide.browser.hostOf
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -72,11 +77,15 @@ fun HistoryView(browser: Browser) {
     val list = items ?: return
     if (list.isEmpty()) return Empty(Ic.Clock, if (query.isEmpty()) "Dein Verlauf ist leer" else "Nichts gefunden")
     LazyColumn(Modifier.fillMaxSize()) {
+        var n = 0
         list.groupBy { local(it.getLong("last")).toLocalDate() }.forEach { (date, visits) ->
-            stickyHeader(date) { Label(day(date)) }
+            val first = n
+            n += visits.size
+            // Eigener Grund, sonst scrollen die Einträge lesbar unter der Überschrift durch.
+            stickyHeader(date) { Box(Modifier.padding(vertical = 6.dp).clip(CircleShape).background(LocalPalette.current.ink).padding(horizontal = 6.dp)) { Label(day(date), 4.dp) } }
             itemsIndexed(visits, key = { _, v -> v.getString("url") }) { i, v ->
                 val url = v.getString("url")
-                Item(v.getString("title").ifEmpty { url }, url, { Avatar(hostOf(url), 40.dp, 14.dp) }, Modifier.animateItem().enter(i), { browser.go(url) }) {
+                Item(v.getString("title").ifEmpty { url }, url, { Avatar(hostOf(url), 40.dp, 14.dp) }, Modifier.animateItem().enter(first + i), { browser.go(url) }) {
                     Text(local(v.getLong("last")).format(TIME), color = LocalPalette.current.faint, fontSize = 12.sp)
                     RoundButton(Ic.Close, "Entfernen", size = 38.dp, tint = LocalPalette.current.dim) { scope.launch { Native.call("history_delete", "url" to url); items = items?.minus(v) } }
                 }
@@ -96,11 +105,14 @@ fun BookmarksView(browser: Browser) {
     val list = items ?: return
     if (list.isEmpty()) return Empty(Ic.Book, if (query.isEmpty()) "Noch keine Lesezeichen. Im Menü legst du mit dem Stern welche an." else "Nichts gefunden")
     LazyColumn(Modifier.fillMaxSize()) {
+        var n = 0
         list.groupBy { it.getString("folder") }.forEach { (folder, marks) ->
+            val first = n
+            n += marks.size
             if (folder.isNotEmpty()) item("#$folder") { Label(folder) }
             itemsIndexed(marks, key = { _, v -> v.getString("url") }) { i, v ->
                 val url = v.getString("url")
-                Item(v.getString("title").ifEmpty { hostOf(url) }, url, { Avatar(hostOf(url), 40.dp, 14.dp) }, Modifier.animateItem().enter(i), { browser.go(url) }) {
+                Item(v.getString("title").ifEmpty { hostOf(url) }, url, { Avatar(hostOf(url), 40.dp, 14.dp) }, Modifier.animateItem().enter(first + i), { browser.go(url) }) {
                     RoundButton(Ic.Trash, "Löschen", size = 38.dp, tint = LocalPalette.current.dim) { scope.launch { Native.call("bookmark_toggle", "url" to url); items = items?.minus(v) } }
                 }
             }
@@ -114,21 +126,30 @@ fun BookmarksView(browser: Browser) {
 fun ColumnScope.VaultView(browser: Browser) {
     var state by remember { mutableStateOf<JSONObject?>(null) }
     var editing by remember { mutableStateOf<JSONObject?>(null) }
+    var opened by remember { mutableStateOf(false) }
+    var changing by remember { mutableStateOf(false) }
     LaunchedEffect(browser.vaultUnlocked) {
         state = (Native.call("vault_state") as JSONObject).also { browser.vaultUnlocked = it.getBoolean("unlocked") }
-        if (!browser.vaultUnlocked) editing = null
+        if (browser.vaultUnlocked) opened = true else { editing = null; changing = false }
     }
     val s = state ?: return
     val edit = editing
     when {
-        !s.getBoolean("unlocked") -> VaultGate(browser, s.getBoolean("exists"))
+        // Wer gerade selbst gesperrt hat, soll nicht sofort wieder nach dem Finger gefragt werden.
+        !browser.vaultUnlocked || !s.getBoolean("unlocked") -> VaultGate(browser, s.getBoolean("exists"), !opened)
         edit != null -> LoginEditor(browser, edit) { editing = null }
-        else -> VaultList(browser) { editing = it }
+        changing -> MasterEditor(browser) { changing = false }
+        else -> VaultList(browser, { changing = true }) { editing = it }
     }
 }
 
+/** Führt eine Tresor-Aktion aus; er kann sich jederzeit sperren, was hier eine Meldung statt eines Absturzes ist. */
+private fun CoroutineScope.attempt(browser: Browser, action: suspend () -> Unit) = launch {
+    try { action() } catch (e: CoreError) { browser.toast(e.message ?: "Fehler") }
+}
+
 @Composable
-private fun VaultGate(browser: Browser, exists: Boolean) {
+private fun VaultGate(browser: Browser, exists: Boolean, ask: Boolean) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -160,7 +181,7 @@ private fun VaultGate(browser: Browser, exists: Boolean) {
         }
     }
     suspend fun biometric() { if (browser.activity.unlockWithBiometric()) browser.onUnlocked() }
-    LaunchedEffect(Unit) { if (quick) biometric() }
+    LaunchedEffect(Unit) { if (quick && ask) biometric() }
     LaunchedEffect(first) { if (!exists) strength = if (first.isEmpty()) -1 else (Native.call("password_strength", "password" to first) as Number).toInt() }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).graphicsLayer { translationX = shake.value * density }, Arrangement.spacedBy(14.dp)) {
         Title(if (exists) "Tresor entsperren" else "Tresor einrichten")
@@ -181,7 +202,7 @@ private fun VaultGate(browser: Browser, exists: Boolean) {
 }
 
 @Composable
-private fun VaultList(browser: Browser, edit: (JSONObject) -> Unit) {
+private fun VaultList(browser: Browser, change: () -> Unit, edit: (JSONObject) -> Unit) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
@@ -189,8 +210,10 @@ private fun VaultList(browser: Browser, edit: (JSONObject) -> Unit) {
     var audit by remember { mutableStateOf(emptyMap<String, JSONObject>()) }
     var quick by remember { mutableStateOf((browser.settings["biometric"] as? String).orEmpty().isNotEmpty()) }
     LaunchedEffect(Unit) {
-        all = Native.list("vault_list")
-        audit = Native.list("vault_audit").associateBy { it.getString("id") }
+        attempt(browser) {
+            all = Native.list("vault_list")
+            audit = Native.list("vault_audit").associateBy { it.getString("id") }
+        }
     }
     Title("Passwörter") {
         RoundButton(Ic.Lock, "Tresor sperren") { browser.lockVault() }
@@ -203,7 +226,7 @@ private fun VaultList(browser: Browser, edit: (JSONObject) -> Unit) {
     LazyColumn(Modifier.fillMaxSize()) {
         if (query.isEmpty() && Biometric.available(browser.activity)) item("quick") {
             Item("Fingerabdruck oder Gesicht", "Tresor ohne Master-Passwort öffnen", { IconLead(Ic.Finger) }) {
-                Toggle(quick) { on -> if (on) scope.launch { quick = browser.activity.enableBiometric() } else { quick = false; browser.activity.forgetBiometric() } }
+                Toggle(quick, "Mit Fingerabdruck oder Gesicht öffnen") { on -> if (on) scope.launch { quick = browser.activity.enableBiometric() } else { quick = false; browser.activity.forgetBiometric() } }
             }
         }
         if (list.isEmpty()) item("empty") {
@@ -216,9 +239,42 @@ private fun VaultList(browser: Browser, edit: (JSONObject) -> Unit) {
             val id = l.getString("id")
             val site = hostOf(l.getString("url")).ifEmpty { l.getString("title") }
             val a = audit[id]
-            Item(site, l.getString("username").ifEmpty { "(ohne Benutzername)" }, { Avatar(site, 40.dp, 14.dp) }, Modifier.animateItem().enter(i), { scope.launch { edit(Native.call("vault_get", "id" to id) as JSONObject) } }) {
+            Item(site, l.getString("username").ifEmpty { "(ohne Benutzername)" }, { Avatar(site, 40.dp, 14.dp) }, Modifier.animateItem().enter(i), { scope.attempt(browser) { edit(Native.call("vault_get", "id" to id) as JSONObject) } }) {
                 if (a?.optBoolean("weak") == true) Text("Schwach", color = p.bad, fontSize = 12.sp) else if (a?.optBoolean("reused") == true) Text("Mehrfach", color = p.bad, fontSize = 12.sp)
-                RoundButton(Ic.Copy, "Passwort kopieren", size = 40.dp, tint = p.dim) { scope.launch { browser.activity.copySecret((Native.call("vault_get", "id" to id) as JSONObject).getString("password")) } }
+                RoundButton(Ic.Copy, "Passwort kopieren", size = 40.dp, tint = p.dim) { scope.attempt(browser) { browser.activity.copySecret((Native.call("vault_get", "id" to id) as JSONObject).getString("password")) } }
+            }
+        }
+        if (query.isEmpty()) item("master") { Item("Master-Passwort ändern", null, { IconLead(Ic.Lock) }, onClick = change) }
+    }
+}
+
+@Composable
+private fun MasterEditor(browser: Browser, done: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var old by remember { mutableStateOf("") }
+    var first by remember { mutableStateOf("") }
+    var second by remember { mutableStateOf("") }
+    var strength by remember { mutableIntStateOf(-1) }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(first) { strength = if (first.isEmpty()) -1 else (Native.call("password_strength", "password" to first) as Number).toInt() }
+    androidx.activity.compose.BackHandler(onBack = done)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
+        Title("Master-Passwort ändern")
+        val next = KeyboardOptions(imeAction = ImeAction.Next)
+        Field(old, { old = it }, "Bisheriges Master-Passwort", icon = Ic.Lock, secret = true, keyboard = next)
+        Field(first, { first = it }, "Neues Master-Passwort", icon = Ic.Lock, secret = true, keyboard = next)
+        Meter(strength)
+        Field(second, { second = it }, "Neues Master-Passwort wiederholen", icon = Ic.Lock, secret = true, keyboard = KeyboardOptions(imeAction = ImeAction.Done))
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.End)) {
+            GlassButton("Zurück", onClick = done)
+            GlassButton(if (busy) "Einen Moment …" else "Ändern", primary = true, enabled = !busy && old.isNotEmpty() && first.isNotEmpty()) {
+                if (first != second) return@GlassButton browser.toast("Die neuen Passwörter stimmen nicht überein")
+                busy = true
+                scope.attempt(browser) {
+                    try { Native.call("vault_change", "old" to old, "new" to first) } finally { busy = false }
+                    browser.toast("Master-Passwort geändert")
+                    done()
+                }
             }
         }
     }
@@ -243,13 +299,14 @@ private fun LoginEditor(browser: Browser, login: JSONObject, done: () -> Unit) {
         Meter(strength)
         Field(note, { note = it }, "Notiz")
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-            if (id.isNotEmpty()) ConfirmButton("Löschen") { scope.launch { Native.call("vault_delete", "id" to id); done() } }
+            if (id.isNotEmpty()) ConfirmButton("Löschen") { scope.attempt(browser) { Native.call("vault_delete", "id" to id); done() } }
             Spacer(Modifier.weight(1f))
             GlassButton("Zurück", onClick = done)
             GlassButton("Speichern", primary = true, enabled = pass.isNotEmpty()) {
-                scope.launch {
+                scope.attempt(browser) {
                     val next = JSONObject(login.toString()).put("url", if (url.isEmpty() || "://" in url) url else "https://$url").put("username", user).put("password", pass).put("note", note)
-                    try { Native.call("vault_save", "login" to next); done() } catch (e: CoreError) { browser.toast(e.message ?: "Fehler") }
+                    Native.call("vault_save", "login" to next)
+                    done()
                 }
             }
         }
@@ -280,8 +337,9 @@ fun ImportView(browser: Browser) = Column(Modifier.fillMaxSize().verticalScroll(
     Label("So geht der Export")
     STEPS.forEachIndexed { i, (name, how) ->
         var open by remember { mutableStateOf(false) }
+        val turn by animateFloatAsState(if (open) 180f else 0f, bouncy(), label = "turn")
         Column(Modifier.fillMaxWidth().enter(i).pane(22.dp).padding(horizontal = 8.dp)) {
-            Item(name, null, { Avatar(name, 36.dp, 13.dp) }, onClick = { open = !open }) { Glyph(Ic.Down, null, Modifier.graphicsLayer { rotationZ = if (open) 180f else 0f }, tint = p.dim, size = 18.dp) }
+            Item(name, null, { Avatar(name, 36.dp, 13.dp) }, onClick = { open = !open }) { Glyph(Ic.Expand, null, Modifier.graphicsLayer { rotationZ = turn }, tint = p.dim, size = 18.dp) }
             androidx.compose.animation.AnimatedVisibility(open) { Text(how, Modifier.padding(6.dp, 0.dp, 6.dp, 14.dp), color = p.dim, fontSize = 14.sp, lineHeight = 20.sp) }
         }
     }
@@ -291,8 +349,10 @@ fun ImportView(browser: Browser) = Column(Modifier.fillMaxSize().verticalScroll(
 // ---------- Einstellungen ----------
 
 @Composable
-private fun Switch(browser: Browser, key: String, default: Boolean, title: String, text: String, icon: Ic) =
-    Item(title, text, { IconLead(icon) }) { Toggle(browser.flag(key, default)) { browser.set(key, it) } }
+private fun Switch(browser: Browser, key: String, default: Boolean, title: String, text: String, icon: Ic) {
+    val on = browser.flag(key, default)
+    Item(title, text, { IconLead(icon) }, onClick = { browser.set(key, !on) }) { Toggle(on, title) { browser.set(key, it) } }
+}
 
 /** Auswahl, die bei jedem Antippen zum nächsten Wert springt. */
 @Composable
@@ -316,7 +376,9 @@ fun SettingsView(browser: Browser) = Column(Modifier.fillMaxSize().verticalScrol
     }
     Title("Einstellungen")
     Label("Allgemein")
-    if (!browser.activity.isDefault()) Item("Standardbrowser", "Links aus anderen Apps hier öffnen", { IconLead(Ic.Home) }) { GlassButton("Festlegen", primary = true) { browser.activity.becomeDefault() } }
+    // Nach dem Festlegen erscheint eine Meldung; dann neu nachsehen.
+    val isDefault = remember(browser.notice) { browser.activity.isDefault() }
+    if (!isDefault) Item("Standardbrowser", "Links aus anderen Apps hier öffnen", { IconLead(Ic.Home) }) { GlassButton("Festlegen", primary = true) { browser.activity.becomeDefault() } }
     Choice(browser, "engine", "duckduckgo", "Suchmaschine", Ic.Search, engines)
     Choice(browser, "theme", "dark", "Aussehen", Ic.Eye, listOf("dark" to "Dunkel", "light" to "Hell", "auto" to "System"))
     Switch(browser, "immersive", false, "Statusleiste ausblenden", "Webseiten nutzen auch die oberste Zeile", Ic.Desktop)

@@ -5,9 +5,9 @@ import http.server, sys, urllib.parse
 
 PAGE = """<!doctype html><html lang=de><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Oxide-Testseite</title>
 <style>body{margin:0;font:18px/1.6 system-ui;background:#fdf6ec;color:#2b2238}header{background:linear-gradient(120deg,#ff7a5c,#a55bff);color:#fff;padding:26px 24px 60px}
-main{padding:20px 24px}p{max-width:60ch}.ad-banner,.adsbygoogle{background:red;height:90px}li{margin:4px 0}input{display:block;font:inherit;padding:10px;margin:8px 0}</style>
+main{padding:20px 24px}p{max-width:60ch}.ad_banner,.ad-slot{background:red;height:90px}li{margin:4px 0}input{display:block;font:inherit;padding:10px;margin:8px 0}</style>
 <header><h1>Oxide-Testseite</h1>Der farbige Kopf muss bis ganz oben reichen.</header>
-<main><ul id=out></ul><div class="ad-banner" id=banner>WERBUNG</div><ins class="adsbygoogle" style="display:block">WERBUNG</ins>
+<main><ul id=out></ul><div class="ad_banner" id=banner>WERBUNG</div><div class="ad-slot">WERBUNG</div>
 <form onsubmit="return false"><input name=user autocomplete=username placeholder=Name><input type=password autocomplete=current-password placeholder=Passwort><button>Anmelden</button></form>
 <a href="/zwei">Zweite Seite</a><div id=text></div></main><script>
 const r={},say=(k,v)=>{r[k]=v;const l=document.createElement('li');l.textContent=k+': '+v;out.append(l)};
@@ -21,6 +21,9 @@ await load('werbebild','img','https://ad.doubleclick.net/ddm/ad/x.gif');
 await new Promise(d=>setTimeout(d,1500));
 say('banner',getComputedStyle(banner).display==='none'?'ausgeblendet':'SICHTBAR');
 fetch('/result?'+encodeURIComponent(JSON.stringify(r)))})()</script>"""
+LOGIN = b"""<!doctype html><meta name=viewport content='width=device-width'><title>Anmeldung</title><body style='background:#eef3ff;font:20px system-ui;padding:24px'><h1>Anmeldung</h1>
+<form><input name=user autocomplete=username style='font:inherit;padding:12px;display:block;margin:12px 0'><input type=password autocomplete=current-password style='font:inherit;padding:12px'></form><script>
+document.querySelector('[type=password]').addEventListener('input',e=>fetch('/result?'+encodeURIComponent(JSON.stringify({ausgefuellt:[document.forms[0].user.value,e.target.value]}))))</script>"""
 GIF = bytes.fromhex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002014400 3b".replace(" ", ""))
 
 
@@ -33,6 +36,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = b""
         elif self.path.endswith(".gif"):
             kind, body = "image/gif", GIF
+        elif self.path == "/login":
+            body = LOGIN
         elif self.path == "/zwei":
             body = b"<!doctype html><meta name=viewport content='width=device-width'><title>Zweite Seite</title><body style='background:#0b3d2e;color:#fff;font:22px system-ui;padding:30px'><h1>Zweite Seite</h1>"
         self.send_response(200)
