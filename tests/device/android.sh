@@ -40,11 +40,15 @@ adb shell input motionevent UP $((W*280/1080)) $((H/2)); wait_ 2; shot nach_gest
 # --- Import, Tresor, Ausfüllen
 # Tippt auf ein Element mit diesem Text (nur in Fenstern ohne Daueranimation, also außerhalb von Oxide).
 tap_text() {
-  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
-  local at; at=$(adb exec-out cat /sdcard/ui.xml | python3 -c "
+  local at try
+  for try in 1 2 3 4 5; do
+  adb shell uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1
+  at=$(adb exec-out cat /data/local/tmp/ui.xml | python3 -c "
 import re,sys
 m=re.search(r'text=\"[^\"]*'+re.escape(sys.argv[1])+r'[^\"]*\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]', sys.stdin.read())
-print((int(m[1])+int(m[3]))//2, (int(m[2])+int(m[4]))//2) if m else sys.exit(1)" "$1") || { echo "FEHLER: '$1' nicht gefunden"; return 1; }
+print((int(m[1])+int(m[3]))//2, (int(m[2])+int(m[4]))//2) if m else sys.exit(1)" "$1") && break; sleep 2
+  done
+  [ -n "$at" ] || { echo "FEHLER: '$1' nicht gefunden"; return 1; }
   adb shell input tap $at; wait_ 2
 }
 secure() { shot "$1" >/dev/null; mkdir -p tmp; adb emu screenrecord screenshot "$out/tmp" >/dev/null 2>&1; sleep 1; mv "$(ls -t tmp/*.png | head -1)" "$(printf %02d-%s.png $n "$1")"; echo "$1 (gesichert)"; }

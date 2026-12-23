@@ -298,7 +298,9 @@ private fun PageArea(browser: Browser, tab: Tab, keyboard: Int) {
     val density = LocalDensity.current
     val insets = WindowInsets.statusBars
     val immersive = browser.flag("immersive", false)
-    val top = if (immersive) 0f else insets.getTop(density).toFloat()
+    // Liegt die Leiste oben, beginnt die Seite darunter; ihr oberer Rand fließt bis ganz nach oben weiter.
+    val bar = if (browser.flag("bar_top", false)) with(density) { 74.dp.toPx() } else 0f
+    val top = bar + (if (immersive && bar == 0f) 0 else insets.getTop(density))
     Box(Modifier.fillMaxSize().flowUnderStatusBar(web, top, Color(tab.color))) {
         key(tab.id, page) {
             AndroidView(
