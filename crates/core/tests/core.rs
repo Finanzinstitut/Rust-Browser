@@ -167,6 +167,225 @@ fn password_csv_formats() {
     assert!(import::parse(b"a,b\n1,2\n").is_err());
 }
 
+/// Liest genau ein Login und liefert (Host, Benutzer, Passwort, Titel, Notiz).
+fn one(data: &[u8]) -> [String; 5] {
+    let f = import::parse(data).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(data)));
+    assert_eq!(f.logins.len(), 1, "{:?}", f.logins);
+    let l = &f.logins[0];
+    [vault::host(&l.url).unwrap_or_default(), l.username.clone(), l.password.clone(), l.title.clone(), l.note.clone()]
+}
+
+#[test]
+fn password_managers() {
+    let pw = " ä;,\"\\ "; // Leerzeichen am Rand gehören dazu.
+    let q = "\" ä;,\"\"\\ \"";
+    for (csv, title, note) in [
+        (format!("name,url,username,password\r\nEx,https://ex.com/,bob,{q}\r\n"), "Ex", ""),
+        (format!("name,url,username,password,note\nEx,https://ex.com/,bob,{q},\"a\nb, c\"\n\n,,,,\n"), "Ex", "a\nb, c"),
+        (format!("\"url\",\"username\",\"password\",\"httpRealm\",\"formActionOrigin\",\"guid\",\"timeCreated\",\"timeLastUsed\",\"timePasswordChanged\"\r\n\"https://ex.com\",\"bob\",{q},,\"https://ex.com\",\"{{a-b}}\",\"1700000000000\",\"1700000000000\",\"1700000000000\"\r\n\"chrome://FirefoxAccounts\",\"id\",\"geheim\",\"x\",,,,,\r\n"), "", ""),
+        (format!("Title,URL,Username,Password,Notes,OTPAuth\nEx,https://ex.com/,bob,{q},n,otpauth://totp/x?secret=ABC\n"), "Ex", "n\nOTP: otpauth://totp/x?secret=ABC"),
+        (format!("Titel,URL,Benutzername,Passwort,Notizen,OTPAuth\nEx,https://ex.com/,bob,{q},,\n"), "Ex", ""),
+        (format!("folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n,,note,N,geheim,,0,,,,\n,1,login,Ex,n,,0,\"https://ex.com,https://b.com\",bob,{q},\n"), "Ex", "n"),
+        (format!("Title,Url,Username,Password,OTPAuth,Favorite,Archived,Tags,Notes\nEx,https://ex.com,bob,{q},,false,false,,n\n"), "Ex", "n"),
+        (format!("\"Group\",\"Title\",\"Username\",\"Password\",\"URL\",\"Notes\",\"TOTP\",\"Icon\",\"Last Modified\",\"Created\"\n\"Root\",\"Ex\",\"bob\",{q},\"https://ex.com\",\"\",\"\",\"0\",\"2024-01-01T00:00:00Z\",\"2024-01-01T00:00:00Z\"\n"), "Ex", ""),
+        ("\"Account\",\"Login Name\",\"Password\",\"Web Site\",\"Comments\"\r\n\"Ex\",\"bob\",\" ä;,\\\"\\\\ \",\"https://ex.com\",\"n\"\r\n".into(), "Ex", "n"),
+        (format!("url,username,password,totp,extra,name,grouping,fav\nhttp://sn,,,,geheim,Notiz,,0\nhttps://ex.com,bob,{q},,n,Ex,,0\n"), "Ex", "n"),
+        (format!("type,name,url,email,username,password,note,totp,createTime,modifyTime,vault\nlogin,Ex,https://ex.com,bob,,{q},,,1,1,P\n"), "Ex", ""),
+        (format!("url;username;password;name\nex.com;bob;{q};Ex\n"), "Ex", ""),
+    ] {
+        let want = ["ex.com", "bob", pw, title, note].map(String::from);
+        assert_eq!(one(csv.as_bytes()), want);
+        assert_eq!(one(format!("\u{feff}{csv}").as_bytes()), want);
+        for bom in ["", "\u{feff}"] {
+            let units: Vec<u16> = format!("{bom}{csv}").encode_utf16().collect();
+            assert_eq!(one(&units.iter().flat_map(|u| u.to_le_bytes()).collect::<Vec<_>>()), want);
+            assert_eq!(one(&units.iter().flat_map(|u| u.to_be_bytes()).collect::<Vec<_>>()), want);
+        }
+    }
+    // Windows-1252: 0x80 ist das Eurozeichen.
+    assert_eq!(one(b"url;username;password\nhttps://ex.com;j\xfcrgen;1\x80\n")[1..3], ["jürgen", "1€"]);
+    // Kommas in Adressen bleiben außer bei Bitwarden stehen.
+    assert_eq!(import::parse(b"name,url,username,password\nE,\"https://ex.com/a,b\",u,p").unwrap().logins[0].url, "https://ex.com/a,b");
+
+    let json = json!({"encrypted": false, "folders": [], "items": [
+        {"type": 2, "name": "Notiz", "secureNote": {"type": 0}},
+        {"type": 1, "name": "Ex", "notes": null, "login": {"uris": [{"match": null, "uri": "https://ex.com"}], "username": "bob", "password": pw, "totp": "ABC"}},
+    ]});
+    assert_eq!(one(json.to_string().as_bytes()), ["ex.com", "bob", pw, "Ex", "OTP: ABC"]);
+}
+
+#[test]
+fn unknown_files_give_a_clean_error() {
+    let truncated = |b: &[u8]| b.repeat(3);
+    for data in [
+        b"".to_vec(),
+        b"\0".to_vec(),
+        b"\xff\xfe".to_vec(),
+        b"a,b\n1,2\n".to_vec(),
+        b"{\"a\":".to_vec(),
+        b"{\"encrypted\":true,\"data\":\"x\"}".to_vec(),
+        b"[1,{\"time_usec\":[]}]".to_vec(),
+        "[".repeat(100_000).into_bytes(),
+        b"<html><a href=\"https://x.de\">x</a></html>".to_vec(),
+        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec(),
+        truncated(b"PK\x03\x04"),
+        truncated(b"SQLite format 3\0"),
+        [b"SQLite format 3\0".to_vec(), vec![0xff; 5000]].concat(),
+    ] {
+        assert_eq!(import::parse(&data).unwrap_err(), "unknown_format", "{:?}", &data[..data.len().min(30)]);
+    }
+}
+
+#[test]
+fn app_logins_never_match_websites() {
+    let (_d, core) = core();
+    core.call("vault_create", &json!({"password": "korrekt pferd batterie"})).unwrap();
+    let csv = b"name,url,username,password\n,android://aB3_-x==@com.shop.app/,u,1\nR1,http://192.168.0.1:8080/,admin,a\nR2,http://192.168.0.1:9090/,admin,b\nR3,http://10.0.0.1/,admin,c\nK,,u,x\nL,,u,y\nZ,https://z.de,u,1\nZ,https://z.de/neu,u,2\n";
+    assert_eq!(core.import_bytes(csv).unwrap()["passwords"], 8, "nichts darf sich gegenseitig überschreiben");
+    assert_eq!(core.import_bytes(csv).unwrap()["passwords"], 0);
+    let list = core.call("vault_list", &json!({})).unwrap();
+    assert!(list.as_array().unwrap().iter().any(|l| l["title"] == "com.shop.app"));
+    let titles = |url: &str| {
+        let m = core.call("vault_matches", &json!({"url": url})).unwrap();
+        m.as_array().unwrap().iter().map(|l| l["title"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert!(titles("https://shop.app/").is_empty());
+    assert_eq!(titles("http://192.168.0.1:9090/x"), ["R2", "R1"], "gleicher Port zuerst, 10.0.0.1 gar nicht");
+    assert!(titles("about:blank").is_empty());
+}
+
+#[test]
+fn updating_a_login_keeps_notes() {
+    let (_d, core) = core();
+    core.call("vault_create", &json!({"password": "korrekt pferd batterie"})).unwrap();
+    let id = core.call("vault_save", &json!({"login": {"url": "ex.com:8443/login", "title": "Meins", "note": "PIN 1", "username": "u", "password": "alt"}})).unwrap();
+    core.call("vault_store", &json!({"url": "https://ex.com:8443/", "username": "u", "password": "neu"})).unwrap();
+    let l = core.call("vault_get", &json!({"id": id})).unwrap();
+    assert_eq!([&l["title"], &l["note"], &l["password"]], ["Meins", "PIN 1", "neu"]);
+}
+
+#[test]
+fn attempts_are_limited_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let call = |m: &str, a: Value| Core::open(dir.path()).unwrap().call(m, &a);
+    call("vault_create", json!({"password": "korrekt pferd batterie"})).unwrap();
+    for _ in 0..4 {
+        assert_eq!(call("vault_unlock", json!({"password": "falsch"})), Err("wrong_password".into()));
+    }
+    call("vault_unlock", json!({"password": "korrekt pferd batterie"})).unwrap();
+    for _ in 0..5 {
+        assert_eq!(call("vault_change", json!({"old": "falsch", "new": "neues passwort"})), Err("wrong_password".into()));
+    }
+    assert_eq!(call("vault_unlock", json!({"password": "korrekt pferd batterie"})), Err("too_many_attempts".into()));
+}
+
+#[test]
+fn damaged_vaults_fail_cleanly() {
+    let (dir, core) = core();
+    core.call("vault_create", &json!({"password": "korrekt pferd batterie"})).unwrap();
+    // Auch bei leerem Tresor darf kein fremder Schlüssel akzeptiert werden.
+    let wrong = json!({"key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="});
+    assert_eq!(core.call("vault_unlock_key", &wrong), Err("wrong_key".into()));
+    core.import_bytes(b"url,username,password\nhttps://a.de,u,1\nhttps://b.de,u,2\n").unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("oxide.db")).unwrap();
+    db.execute("UPDATE vault SET data=x'00' WHERE id=(SELECT min(id) FROM vault)", []).unwrap();
+    assert_eq!(core.call("vault_list", &json!({})).unwrap().as_array().unwrap().len(), 1);
+    db.execute(r#"UPDATE vault_meta SET kdf='{"m":4294967295,"t":3,"p":1}'"#, []).unwrap();
+    assert_eq!(core.call("vault_unlock", &json!({"password": "korrekt pferd batterie"})), Err("corrupt".into()));
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("oxide.db"), "kaputt ".repeat(1000)).unwrap();
+    Core::open(dir.path()).unwrap().call("visit", &json!({"url": "https://a.de/"})).unwrap();
+    let kept = std::fs::read_dir(dir.path()).unwrap().flatten().any(|f| f.file_name().to_string_lossy().starts_with("oxide.db.defekt-"));
+    assert!(kept);
+}
+
+#[test]
+fn audit_finds_weak_and_reused() {
+    let (_d, core) = core();
+    core.call("vault_create", &json!({"password": "korrekt pferd batterie"})).unwrap();
+    core.import_bytes(b"name,url,username,password\n1,https://a.de,u,xK9#vQ2!mZ7pL4\n2,https://b.de,u,xK9#vQ2!mZ7pL4\n3,https://www.paypal.com,u,tR5&wN8?cJ3hG6\n4,android://x@com.paypal.android.p2pmobile/,u,tR5&wN8?cJ3hG6\n5,https://c.de,maximiliane.muster,maximiliane.muster\n").unwrap();
+    let list = core.call("vault_list", &json!({})).unwrap();
+    let mut got: Vec<_> = core.call("vault_audit", &json!({})).unwrap().as_array().unwrap().iter()
+        .map(|a| (list.as_array().unwrap().iter().find(|l| l["id"] == a["id"]).unwrap()["title"].to_string(), a["weak"] == true, a["reused"] == true))
+        .collect();
+    got.sort();
+    assert_eq!(got, [("\"1\"".into(), false, true), ("\"2\"".into(), false, true), ("\"5\"".into(), true, false)]);
+}
+
+#[test]
+fn firefox_bookmark_backup() {
+    let f = import::parse(br#"{"guid":"root________","title":"","id":1,"type":"text/x-moz-place-container","root":"placesRoot","children":[
+        {"guid":"menu________","title":"menu","type":"text/x-moz-place-container","children":[
+            {"guid":"a","title":"News","type":"text/x-moz-place-container","children":[{"guid":"b","title":"H","type":"text/x-moz-place","uri":"https://heise.de/"},{"type":"text/x-moz-place-separator"}]}]},
+        {"guid":"tags________","title":"tags","children":[{"title":"t","children":[{"title":"H","uri":"https://heise.de/"}]}]}]}"#).unwrap();
+    assert_eq!(f.bookmarks.len(), 1);
+    assert_eq!((f.bookmarks[0].folder.as_str(), f.bookmarks[0].title.as_str()), ("News", "H"));
+}
+
+#[test]
+fn takeout_details() {
+    use std::io::Write;
+    let visit = |url: &str, t: i64, kind: &str| json!({"favicon_url": "", "page_transition": kind, "title": "T", "url": url, "client_id": "x", "time_usec": t});
+    let history = json!({"Browser History": [
+        visit("https://t.de/", 1_700_000_000_000_000, "LINK"), visit("https://t.de/", 1_700_000_001_000_000, "TYPED"),
+        visit("https://ad.de/", 1, "AUTO_SUBFRAME"), {"title": 5}
+    ], "Typed Url": [{"url": "https://t.de/", "visits": [1], "hidden": false}], "Session": []});
+    let pack = |files: &[(&str, &[u8])]| {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, data) in files {
+            z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(data).unwrap();
+        }
+        z.finish().unwrap().into_inner()
+    };
+    let marks = b"<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p><DT><A HREF=\"https://m.de/\">M</A></DL>";
+    let h = history.to_string();
+    let inner = pack(&[("Verlauf.json", h.as_bytes())]);
+    let zip = pack(&[
+        ("Takeout/Chrome/BrowserHistory.json", h.as_bytes()),
+        ("Takeout/Chrome/Lesezeichen.html", marks),
+        ("Takeout/Meine Aktivitäten/Chrome/MeineAktivitäten.html", b"<html><a href=\"https://nein.de\">x</a>"),
+        ("Takeout/Chrome/geschachtelt.json", &inner),
+        ("Takeout/archive_browser.html", marks),
+    ]);
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&zip).unwrap();
+    std::io::Seek::rewind(&mut file).unwrap();
+    for f in [import::parse(&zip).unwrap(), import::parse_file(&mut file).unwrap()] {
+        assert_eq!(f.history.len(), 1);
+        assert_eq!((f.history[0].visits, f.history[0].last), (2, 1_700_000_001_000));
+        assert_eq!(f.bookmarks.len(), 1);
+    }
+    let bomb = pack(&[("Chrome/History.json", &vec![b' '; 257 << 20])]);
+    assert!(bomb.len() < 1 << 20);
+    assert_eq!(import::parse(&bomb).unwrap_err(), "file_too_large");
+}
+
+/// Laufzeiten bei großem Verlauf: `cargo test --release -p oxide-core -- --ignored --nocapture large`.
+#[test]
+#[ignore]
+fn large_history() {
+    let (_d, core) = core();
+    let items: Vec<_> = (0..200_000i64)
+        .map(|i| json!({"url": format!("https://host{}.example.de/pfad/artikel-{i}?quelle=start&seite={}", i % 5000, i * 7919), "title": format!("Artikel Nummer {i} über das Wetter in Stadt {}", i % 300), "time_usec": 1_700_000_000_000_000 + (i * 7919 % 200_000) * 1_000_000, "page_transition": "LINK", "favicon_url": "https://x"}))
+        .collect();
+    let data = json!({"Browser History": items}).to_string();
+    let time = |name: &str, f: &dyn Fn() -> Value| {
+        let t = std::time::Instant::now();
+        let v = f();
+        println!("{name}: {:?} ({})", t.elapsed(), v.as_array().map_or(0, Vec::len));
+    };
+    time("import", &|| core.import_bytes(data.as_bytes()).unwrap());
+    time("erneut", &|| core.import_bytes(data.as_bytes()).unwrap());
+    for q in ["wetter", "artikel-77777", "gibtesnicht", "", "ü"] {
+        time(&format!("suggest {q}"), &|| core.call("suggest", &json!({"query": q})).unwrap());
+        time(&format!("history {q}"), &|| core.call("history", &json!({"query": q})).unwrap());
+    }
+    time("history offset", &|| core.call("history", &json!({"offset": 150_000})).unwrap());
+    time("top_sites", &|| core.call("top_sites", &json!({})).unwrap());
+}
+
 #[test]
 fn import_needs_unlocked_vault_and_dedupes() {
     let (_d, core) = core();
@@ -222,14 +441,17 @@ fn sqlite_histories() {
 
     let ff = dir.path().join("places.sqlite");
     let db = rusqlite::Connection::open(&ff).unwrap();
-    db.execute_batch("CREATE TABLE moz_places(id INT,url TEXT,title TEXT,visit_count INT,last_visit_date INT);
-        CREATE TABLE moz_bookmarks(id INT,type INT,fk INT,parent INT,title TEXT,guid TEXT);
-        INSERT INTO moz_places VALUES(1,'https://f.de/','F',3,1700000000000000);
-        INSERT INTO moz_bookmarks VALUES(1,2,NULL,0,'','root________'),(2,2,NULL,1,'menu','menu________'),(3,2,NULL,2,'Rezepte','abc'),(4,1,1,3,'Kuchen','def');").unwrap();
+    db.execute_batch("CREATE TABLE moz_places(id INT,url TEXT,title TEXT,visit_count INT,last_visit_date INT,hidden INT DEFAULT 0);
+        CREATE TABLE moz_bookmarks(id INT,type INT,fk INT,parent INT,title TEXT,guid TEXT,position INT DEFAULT 0);
+        INSERT INTO moz_places VALUES(1,'https://f.de/','F',3,1700000000000000,0);
+        INSERT INTO moz_bookmarks(id,type,fk,parent,title,guid) VALUES(1,2,NULL,0,'','root________'),(2,2,NULL,1,'menu','menu________'),(3,2,NULL,2,'Essen','abc'),(5,2,NULL,3,'Rezepte','ghi'),(4,1,1,5,'Kuchen','def'),(6,2,NULL,1,'tags','tags________'),(7,2,NULL,6,'lecker','jkl'),(8,1,1,7,NULL,'mno');").unwrap();
+    // Firefox hinterlässt die Datei im WAL-Modus.
+    db.execute_batch("PRAGMA journal_mode=WAL").unwrap();
     drop(db);
     let f = import::parse(&std::fs::read(&ff).unwrap()).unwrap();
+    assert_eq!(f.bookmarks.len(), 1);
     assert_eq!(f.history[0].last, 1_700_000_000_000);
-    assert_eq!((f.bookmarks[0].title.as_str(), f.bookmarks[0].folder.as_str()), ("Kuchen", "Rezepte"));
+    assert_eq!((f.bookmarks[0].title.as_str(), f.bookmarks[0].folder.as_str()), ("Kuchen", "Essen / Rezepte"));
 }
 
 #[test]
@@ -258,6 +480,10 @@ fn history_and_suggestions() {
     assert_eq!(s[0]["url"], "https://crates.io/");
     assert_eq!(s[1]["n"], 3);
     assert_eq!(core.call("history", &json!({"query": "100%"})).unwrap(), json!([]));
+    core.call("visit", &json!({"url": "https://a.de/50%_x\\y"})).unwrap();
+    for (q, n) in [("50%_x", 1), ("5_%", 0), ("_x\\y", 1), ("A.DE", 1)] {
+        assert_eq!(core.call("history", &json!({"query": q})).unwrap().as_array().unwrap().len(), n, "{q}");
+    }
     core.call("history_delete", &json!({})).unwrap();
     assert_eq!(core.call("history", &json!({})).unwrap(), json!([]));
 }
