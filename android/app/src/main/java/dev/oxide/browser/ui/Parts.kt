@@ -3,6 +3,8 @@ package dev.oxide.browser.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -20,7 +22,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -30,8 +31,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +49,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -54,25 +62,57 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** Wert in Pixeln, der dem Finger sofort folgt und nach dem Loslassen federnd ausläuft. */
+class Slide(private val scope: CoroutineScope) {
+    var value by mutableFloatStateOf(0f)
+        private set
+    private var run: Job? = null
+
+    fun set(to: Float) {
+        run?.cancel()
+        value = to
+    }
+    fun by(delta: Float) = set(value + delta)
+    fun glide(to: Float, velocity: Float = 0f, spec: AnimationSpec<Float> = bouncy(1f), then: () -> Unit = {}) {
+        run?.cancel()
+        run = scope.launch {
+            animate(value, to, velocity, spec) { v, _ -> value = v }
+            then()
+        }
+    }
+}
+
+@Composable
+fun rememberSlide(): Slide {
+    val scope = rememberCoroutineScope()
+    return remember { Slide(scope) }
+}
 
 /** Klickfläche, die beim Drücken federnd nachgibt und kurz vibriert. */
-fun Modifier.press(enabled: Boolean = true, scaleTo: Float = .93f, onClick: () -> Unit): Modifier = composed {
+fun Modifier.press(enabled: Boolean = true, scaleTo: Float = .93f, role: Role = Role.Button, onClick: () -> Unit): Modifier = composed {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) scaleTo else 1f, bouncy(), label = "press")
     val haptic = LocalHapticFeedback.current
-    graphicsLayer { scaleX = scale; scaleY = scale }.clickable(source, null, enabled, role = Role.Button) {
+    graphicsLayer { scaleX = scale; scaleY = scale }.clickable(source, null, enabled, role = role) {
         haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
         onClick()
     }
 }
 
-/** Gestaffeltes Einfliegen in Listen. */
+/** Gestaffeltes Einfliegen in Listen: nur der erste Bildschirm und nur einmal, damit Scrollen nichts verzögert. */
 fun Modifier.enter(index: Int): Modifier = composed {
-    val t = remember { Animatable(0f) }
+    var seen by rememberSaveable { mutableStateOf(index > 12) }
+    val t = remember { Animatable(if (seen) 1f else 0f) }
     LaunchedEffect(Unit) {
-        delay(index.coerceAtMost(12) * 22L)
+        if (seen) return@LaunchedEffect
+        delay(index * 22L)
+        seen = true
         t.animateTo(1f, bouncy())
     }
     graphicsLayer {
@@ -101,7 +141,7 @@ fun Avatar(name: String, size: Dp, radius: Dp, modifier: Modifier = Modifier) {
 @Composable
 fun RoundButton(icon: Ic, label: String, modifier: Modifier = Modifier, size: Dp = 44.dp, tint: Color? = null, enabled: Boolean = true, onClick: () -> Unit) {
     val p = LocalPalette.current
-    Box(modifier.size(size).alpha(if (enabled) 1f else .3f).press(enabled, .8f, onClick).clip(CircleShape), Alignment.Center) {
+    Box(modifier.size(size).alpha(if (enabled) 1f else .3f).press(enabled, .8f, onClick = onClick).clip(CircleShape), Alignment.Center) {
         Glyph(icon, label, tint = tint ?: p.fg)
     }
 }
@@ -112,7 +152,7 @@ fun GlassButton(text: String, modifier: Modifier = Modifier, primary: Boolean = 
     val shape = RoundedCornerShape(16.dp)
     val body = if (primary) Modifier.clip(shape).background(HotBrush) else Modifier.pane(16.dp)
     Box(modifier.heightIn(min = 44.dp).alpha(if (enabled) 1f else .5f).press(enabled, onClick = onClick).then(body).padding(horizontal = 18.dp, vertical = 11.dp), Alignment.Center) {
-        Text(text, color = if (primary) Color.White else if (danger) p.bad else p.fg, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(text, color = if (primary) Color.White else if (danger) p.bad else p.fg, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -142,7 +182,7 @@ fun Item(title: String, subtitle: String?, lead: @Composable () -> Unit, modifie
 fun IconLead(icon: Ic) = Box(Modifier.size(40.dp).pane(14.dp), Alignment.Center) { Glyph(icon, null, size = 20.dp) }
 
 @Composable
-fun Label(text: String) = Text(text, Modifier.padding(start = 6.dp, top = 14.dp, bottom = 4.dp), color = LocalPalette.current.dim, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+fun Label(text: String, top: Dp = 14.dp) = Text(text, Modifier.padding(start = 6.dp, top = top, bottom = 4.dp), color = LocalPalette.current.dim, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
 
 @Composable
 fun Field(
@@ -154,13 +194,17 @@ fun Field(
     val options = if (secret) keyboard.copy(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else keyboard
     Row(modifier.fillMaxWidth().height(52.dp).pane(18.dp).padding(start = 16.dp, end = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         if (icon != null) Glyph(icon, null, tint = p.dim, size = 20.dp)
-        Box(Modifier.weight(1f)) {
-            if (value.isEmpty()) Text(hint, color = p.faint, maxLines = 1)
-            BasicTextField(
-                value, onChange, Modifier.fillMaxWidth(), singleLine = true, textStyle = TextStyle(color = p.fg, fontSize = 16.sp), cursorBrush = SolidColor(Hot[0]),
-                keyboardOptions = options, keyboardActions = KeyboardActions { onDone?.invoke() },
-                visualTransformation = if (secret && !shown) PasswordVisualTransformation() else VisualTransformation.None,
-            )
+        BasicTextField(
+            value, onChange, Modifier.weight(1f).semantics { contentDescription = hint }, singleLine = true, textStyle = TextStyle(color = p.fg, fontSize = 16.sp), cursorBrush = SolidColor(Hot[0]),
+            // Ohne eigene Aktion gilt die übliche: „Weiter“ springt ins nächste Feld, „Fertig“ schließt die Tastatur.
+            keyboardOptions = options, keyboardActions = if (onDone != null) KeyboardActions { onDone() } else KeyboardActions.Default,
+            visualTransformation = if (secret && !shown) PasswordVisualTransformation() else VisualTransformation.None,
+        ) { inner ->
+            // Das ganze Feld ist antippbar, nicht nur die Textzeile.
+            Box(Modifier.fillMaxWidth().height(52.dp), Alignment.CenterStart) {
+                if (value.isEmpty()) Text(hint, Modifier.clearAndSetSemantics {}, color = p.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                inner()
+            }
         }
         trail()
         if (secret) RoundButton(Ic.Eye, if (shown) "Verbergen" else "Anzeigen", tint = if (shown) Hot[0] else p.dim) { shown = !shown }
@@ -168,11 +212,11 @@ fun Field(
 }
 
 @Composable
-fun Toggle(on: Boolean, onChange: (Boolean) -> Unit) {
+fun Toggle(on: Boolean, label: String, onChange: (Boolean) -> Unit) {
     val p = LocalPalette.current
     val x by animateDpAsState(if (on) 23.dp else 3.dp, bouncy(), label = "knob")
-    val color by animateColorAsState(if (on) p.good else p.fill, label = "track")
-    Box(Modifier.press(scaleTo = .92f) { onChange(!on) }.size(52.dp, 32.dp).clip(CircleShape).background(color)) {
+    val color by animateColorAsState(if (on) p.good else p.fg.copy(alpha = .2f), label = "track")
+    Box(Modifier.press(scaleTo = .92f, role = Role.Switch) { onChange(!on) }.semantics { contentDescription = label; stateDescription = if (on) "Ein" else "Aus" }.size(52.dp, 32.dp).clip(CircleShape).background(color)) {
         Box(Modifier.offset(x = x, y = 3.dp).size(26.dp).clip(CircleShape).background(Color.White))
     }
 }
