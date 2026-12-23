@@ -127,9 +127,10 @@ fun ColumnScope.VaultView(browser: Browser) {
     var state by remember { mutableStateOf<JSONObject?>(null) }
     var editing by remember { mutableStateOf<JSONObject?>(null) }
     var opened by remember { mutableStateOf(false) }
+    var changing by remember { mutableStateOf(false) }
     LaunchedEffect(browser.vaultUnlocked) {
         state = (Native.call("vault_state") as JSONObject).also { browser.vaultUnlocked = it.getBoolean("unlocked") }
-        if (browser.vaultUnlocked) opened = true else editing = null
+        if (browser.vaultUnlocked) opened = true else { editing = null; changing = false }
     }
     val s = state ?: return
     val edit = editing
@@ -137,7 +138,8 @@ fun ColumnScope.VaultView(browser: Browser) {
         // Wer gerade selbst gesperrt hat, soll nicht sofort wieder nach dem Finger gefragt werden.
         !browser.vaultUnlocked || !s.getBoolean("unlocked") -> VaultGate(browser, s.getBoolean("exists"), !opened)
         edit != null -> LoginEditor(browser, edit) { editing = null }
-        else -> VaultList(browser) { editing = it }
+        changing -> MasterEditor(browser) { changing = false }
+        else -> VaultList(browser, { changing = true }) { editing = it }
     }
 }
 
@@ -200,7 +202,7 @@ private fun VaultGate(browser: Browser, exists: Boolean, ask: Boolean) {
 }
 
 @Composable
-private fun VaultList(browser: Browser, edit: (JSONObject) -> Unit) {
+private fun VaultList(browser: Browser, change: () -> Unit, edit: (JSONObject) -> Unit) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
@@ -240,6 +242,39 @@ private fun VaultList(browser: Browser, edit: (JSONObject) -> Unit) {
             Item(site, l.getString("username").ifEmpty { "(ohne Benutzername)" }, { Avatar(site, 40.dp, 14.dp) }, Modifier.animateItem().enter(i), { scope.attempt(browser) { edit(Native.call("vault_get", "id" to id) as JSONObject) } }) {
                 if (a?.optBoolean("weak") == true) Text("Schwach", color = p.bad, fontSize = 12.sp) else if (a?.optBoolean("reused") == true) Text("Mehrfach", color = p.bad, fontSize = 12.sp)
                 RoundButton(Ic.Copy, "Passwort kopieren", size = 40.dp, tint = p.dim) { scope.attempt(browser) { browser.activity.copySecret((Native.call("vault_get", "id" to id) as JSONObject).getString("password")) } }
+            }
+        }
+        if (query.isEmpty()) item("master") { Item("Master-Passwort ändern", null, { IconLead(Ic.Lock) }, onClick = change) }
+    }
+}
+
+@Composable
+private fun MasterEditor(browser: Browser, done: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var old by remember { mutableStateOf("") }
+    var first by remember { mutableStateOf("") }
+    var second by remember { mutableStateOf("") }
+    var strength by remember { mutableIntStateOf(-1) }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(first) { strength = if (first.isEmpty()) -1 else (Native.call("password_strength", "password" to first) as Number).toInt() }
+    androidx.activity.compose.BackHandler(onBack = done)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
+        Title("Master-Passwort ändern")
+        val next = KeyboardOptions(imeAction = ImeAction.Next)
+        Field(old, { old = it }, "Bisheriges Master-Passwort", icon = Ic.Lock, secret = true, keyboard = next)
+        Field(first, { first = it }, "Neues Master-Passwort", icon = Ic.Lock, secret = true, keyboard = next)
+        Meter(strength)
+        Field(second, { second = it }, "Neues Master-Passwort wiederholen", icon = Ic.Lock, secret = true, keyboard = KeyboardOptions(imeAction = ImeAction.Done))
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.End)) {
+            GlassButton("Zurück", onClick = done)
+            GlassButton(if (busy) "Einen Moment …" else "Ändern", primary = true, enabled = !busy && old.isNotEmpty() && first.isNotEmpty()) {
+                if (first != second) return@GlassButton browser.toast("Die neuen Passwörter stimmen nicht überein")
+                busy = true
+                scope.attempt(browser) {
+                    try { Native.call("vault_change", "old" to old, "new" to first) } finally { busy = false }
+                    browser.toast("Master-Passwort geändert")
+                    done()
+                }
             }
         }
     }

@@ -19,6 +19,7 @@ window.__reply = (id, good, value) => {
 
 const errors = {
     wrong_password: 'Falsches Master-Passwort', password_too_short: 'Mindestens 8 Zeichen verwenden',
+    password_weak: 'Dieses Master-Passwort ist zu leicht zu erraten', file_too_large: 'Die Datei ist zu groß', corrupt: 'Dieser Eintrag ist beschädigt',
     too_many_attempts: 'Zu viele Versuche, bitte kurz warten', vault_locked: 'Der Tresor ist gesperrt',
     unknown_format: 'Dieses Dateiformat kenne ich nicht', nothing_found: 'In der Datei war nichts zum Importieren',
     wrong_site: 'Dieses Login gehört zu einer anderen Seite',
@@ -434,7 +435,20 @@ views.vault = async panel => {
             return h('div', { class: 'row', onclick: () => edit(l.id) }, avatar(l.url || l.title), h('div', { class: 'tx' }, h('div', {}, hostOf(l.url) || l.title), h('small', {}, l.username || '(ohne Benutzername)')),
                 a?.weak && h('span', { class: 'pill bad' }, 'Schwach'), a?.reused && h('span', { class: 'pill bad' }, 'Mehrfach'),
                 ib('copy', 'Passwort kopieren', attempt(async e => { e.stopPropagation(); await host('copy_secret', { id: l.id }); toast('Kopiert – wird in 30 s aus der Zwischenablage gelöscht'); })));
-        }) : [empty('key', q ? 'Nichts gefunden' : 'Noch keine Passwörter. Importiere sie aus deinem alten Browser oder lege eins an.')]));
+        }) : [empty('key', q ? 'Nichts gefunden' : 'Noch keine Passwörter. Importiere sie aus deinem alten Browser oder lege eins an.')]),
+            q ? '' : h('div', { class: 'row', onclick: change }, h('div', { class: 'av plain' }, icon('lock')), h('div', { class: 'tx' }, h('div', {}, 'Master-Passwort ändern'))));
+    };
+    const change = () => {
+        const [oldBox, old] = pwField('Bisheriges Master-Passwort'), [box, pw] = pwField('Neues Master-Passwort'), [box2, pw2] = pwField('Neues Master-Passwort wiederholen');
+        panel.replaceChildren(head('Master-Passwort ändern'), h('div', { class: 'form' }, oldBox, box, meter(pw), box2, h('div', { class: 'acts' }, h('div', { class: 'spacer' }),
+            h('button', { class: 'btn', onclick: () => openView('vault') }, 'Abbrechen'),
+            h('button', { class: 'btn pri', onclick: attempt(async () => {
+                if (pw.value !== pw2.value) return toast('Die neuen Passwörter stimmen nicht überein');
+                await send('vault_change', { old: old.value, new: pw.value });
+                toast('Master-Passwort geändert');
+                openView('vault');
+            }) }, 'Ändern'))));
+        old.focus();
     };
     const edit = async id => {
         const l = id ? await send('vault_get', { id }) : { url: '', username: '', password: await send('password_generate', {}), title: '', note: '' };

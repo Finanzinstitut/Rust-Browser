@@ -37,6 +37,15 @@ fn js(s: &str) -> String {
     serde_json::to_string(s).expect("string")
 }
 
+/// Neues Master-Passwort; allzu leicht zu erratende werden abgelehnt.
+fn new_master(a: &Value, key: &str) -> Result<String, String> {
+    let password = text(a, key);
+    if password.chars().count() >= 8 && vault::strength(&password) < 2 {
+        return Err("password_weak".into());
+    }
+    Ok(password)
+}
+
 impl Core {
     pub fn open(dir: &Path) -> Result<Core, String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -52,6 +61,13 @@ impl Core {
 
     fn vault(&self) -> MutexGuard<'_, Vault> {
         self.vault.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sperrt immer erst die Datenbank, dann den Tresor; die umgekehrte Reihenfolge könnte zwei
+    /// gleichzeitige Aufrufe gegenseitig blockieren.
+    fn with_vault<T>(&self, work: impl FnOnce(&mut Vault, &Connection) -> T) -> T {
+        let db = self.db();
+        work(&mut self.vault(), &db)
     }
 
     fn apply_settings(&self) -> Result<(), String> {
@@ -189,27 +205,30 @@ impl Core {
 
             // Tresor
             "vault_state" => Ok(json!({"exists": Vault::exists(&self.db()), "unlocked": self.vault().unlocked()})),
-            "vault_create" => self.vault().create(&self.db(), &text(a, "password")).map(ok),
-            "vault_unlock" => self.vault().unlock(&self.db(), &text(a, "password")).map(ok),
-            "vault_unlock_key" => self.vault().unlock_with_key(&self.db(), &text(a, "key")).map(ok),
+            "vault_create" => new_master(a, "password").and_then(|p| self.with_vault(|v, db| v.create(db, &p))).map(ok),
+            "vault_unlock" => self.with_vault(|v, db| v.unlock(db, &text(a, "password"))).map(ok),
+            "vault_unlock_key" => self.with_vault(|v, db| v.unlock_with_key(db, &text(a, "key"))).map(ok),
             "vault_export_key" => Ok(json!(self.vault().export_key()?)),
             "vault_lock" => {
                 self.vault().lock();
                 Ok(Value::Null)
             }
-            "vault_change" => self.vault().change_password(&self.db(), &text(a, "old"), &text(a, "new")).map(ok),
+            "vault_change" => new_master(a, "new").and_then(|p| self.with_vault(|v, db| v.change_password(db, &text(a, "old"), &p))).map(ok),
             // Listen enthalten nie Passwörter; die gibt es nur einzeln über vault_get.
-            "vault_list" => redacted(self.vault().list(&self.db())?),
-            "vault_matches" => redacted(self.vault().matches(&self.db(), &text(a, "url"))?),
-            "vault_get" => Ok(json!(self.vault().get(&self.db(), &text(a, "id"))?)),
-            "vault_save" => Ok(json!(self.vault().save(&self.db(), arg(a, "login")?)?)),
-            "vault_delete" => self.vault().delete(&self.db(), &text(a, "id")).map(ok),
-            "vault_audit" => Ok(json!(self.vault().audit(&self.db())?)),
+            "vault_list" => redacted(self.with_vault(|v, db| v.list(db))?),
+            "vault_matches" => redacted(self.with_vault(|v, db| v.matches(db, &text(a, "url")))?),
+            "vault_get" => Ok(json!(self.with_vault(|v, db| v.get(db, &text(a, "id")))?)),
+            "vault_save" => {
+                let login = arg(a, "login")?;
+                Ok(json!(self.with_vault(|v, db| v.save(db, login))?))
+            }
+            "vault_delete" => self.with_vault(|v, db| v.delete(db, &text(a, "id"))).map(ok),
+            "vault_audit" => Ok(json!(self.with_vault(|v, db| v.audit(db))?)),
             "vault_should_save" => self.should_save(&text(a, "url"), &text(a, "username"), &text(a, "password")),
             "vault_store" => {
                 let mut login = Login::new(text(a, "url"), text(a, "username"), text(a, "password"));
                 login.title = vault::host(&login.url).unwrap_or_default();
-                Ok(json!(self.vault().merge(&self.db(), vec![login])?))
+                Ok(json!(self.with_vault(|v, db| v.merge(db, vec![login]))?))
             }
             "password_generate" => Ok(json!(vault::generate(
                 a["length"].as_u64().unwrap_or(20) as usize,
