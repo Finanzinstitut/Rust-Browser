@@ -42,6 +42,8 @@ object Biometric {
                 .setUserAuthenticationRequired(true)
                 .setInvalidatedByBiometricEnrollment(true)
                 .setIsStrongBoxBacked(strongBox)
+                // Jede einzelne Benutzung verlangt eine starke Biometrie, die Gerätesperre genügt nicht.
+                .apply { if (Build.VERSION.SDK_INT >= 30) setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG) }
                 .build()
         }
         fun make(strongBox: Boolean) = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run { init(spec(strongBox)); generateKey() }

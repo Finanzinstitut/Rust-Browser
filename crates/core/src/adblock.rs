@@ -93,12 +93,47 @@ fn resources() -> Vec<Resource> {
     serde_json::from_str(RESOURCES).unwrap_or_default()
 }
 
+/// Wertet eine `!#if`-Bedingung aus uBlock- und AdGuard-Listen aus. Im Format kommen nur flache
+/// Verknüpfungen vor. `env_mobile` gilt immer in beiden Richtungen, weil Android und Windows
+/// dieselbe mitgelieferte Engine benutzen.
+fn condition(expr: &str) -> bool {
+    let term = |t: &str| {
+        let t = t.trim();
+        let (on, name) = t.strip_prefix('!').map_or((true, t), |n| (false, n.trim()));
+        name == "env_mobile" || on == matches!(name, "ext_ublock" | "env_chromium" | "cap_user_stylesheet" | "true")
+    };
+    expr.replace(['(', ')'], "").split("||").any(|part| part.split("&&").all(term))
+}
+
+/// Entfernt Abschnitte, die für andere Browser gedacht sind; `adblock-rust` hält `!#if` für einen
+/// Kommentar und würde sonst auch Safari- und Firefox-Regeln samt deren Ausnahmen anwenden.
+fn preprocess(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // Je Ebene: gilt der Abschnitt, und gilt auch der andere Zweig (env_mobile)?
+    let mut stack: Vec<(bool, bool)> = Vec::new();
+    for line in text.lines() {
+        if let Some(expr) = line.strip_prefix("!#if") {
+            stack.push((condition(expr), expr.contains("env_mobile")));
+        } else if line.starts_with("!#else") {
+            if let Some((on, both)) = stack.last_mut() {
+                *on = !*on || *both;
+            }
+        } else if line.starts_with("!#endif") {
+            stack.pop();
+        } else if stack.iter().all(|(on, _)| *on) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// Baut eine Engine aus Listentexten (in der Reihenfolge von [`LISTS`]).
 pub fn build_engine(texts: Vec<(String, bool)>) -> Engine {
     let mut set = FilterSet::new(false);
     for (text, trusted) in texts {
         let permissions = PermissionMask::from_bits(trusted as u8);
-        set.add_filter_list(text, ParseOptions { permissions, ..Default::default() });
+        set.add_filter_list(preprocess(&text), ParseOptions { permissions, ..Default::default() });
     }
     let mut engine = Engine::new_with_filter_set(set);
     engine.use_resources(resources());
@@ -188,20 +223,50 @@ impl Shield {
             return Verdict::Allow;
         }
         self.wait();
+        self.match_kind(url, page, kind, method).0
+    }
+
+    /// Wie [`Shield::check`], wenn nur feststeht, dass die Anfrage eine der Arten `kinds` hat. Eine
+    /// Ausnahmeregel zu einer davon gewinnt: Sonst sperrt die XHR-Prüfung ein Skript, das die
+    /// Listen ausdrücklich erlauben, damit die Seite funktioniert.
+    pub fn check_any(&self, url: &str, page: &str, kinds: &[&str], method: &str) -> Verdict {
+        if !url.starts_with("http") || !self.active_on(page) {
+            return Verdict::Allow;
+        }
+        self.wait();
+        let mut best = Verdict::Allow;
+        for kind in kinds {
+            let (verdict, excepted) = self.match_kind(url, page, kind, method);
+            if excepted {
+                return Verdict::Allow;
+            }
+            best = match (best, verdict) {
+                (old, Verdict::Allow) => old,
+                (old @ Verdict::Replace { .. }, _) | (old @ Verdict::Block, Verdict::Block | Verdict::Rewrite(_)) => old,
+                (_, new) => new,
+            };
+        }
+        best
+    }
+
+    /// Entscheidung und ob sie auf einer Ausnahmeregel beruht.
+    fn match_kind(&self, url: &str, page: &str, kind: &str, method: &str) -> (Verdict, bool) {
         let guard = self.0.engine.read().unwrap();
         let (Some(engine), Ok(request)) = (guard.as_ref(), Request::new(url, page, kind, method)) else {
-            return Verdict::Allow;
+            return (Verdict::Allow, false);
         };
         let result = engine.check_network_request(&request);
         if result.should_block() {
-            return match result.redirect.as_deref().and_then(parse_data_url) {
+            let verdict = match result.redirect.as_deref().and_then(parse_data_url) {
                 Some((mime, body)) => Verdict::Replace { mime, body },
                 None => Verdict::Block,
             };
+            return (verdict, false);
         }
+        let excepted = result.exception.is_some();
         match result.rewritten_url {
-            Some(new) if new != url => Verdict::Rewrite(new),
-            _ => Verdict::Allow,
+            Some(new) if new != url => (Verdict::Rewrite(new), excepted),
+            _ => (Verdict::Allow, excepted),
         }
     }
 
@@ -295,7 +360,8 @@ pub fn guess_kind(url: &str, accept: &str, main_frame: bool) -> &'static str {
     if main_frame {
         return "document";
     }
-    if accept.contains("text/html") {
+    // `text/html` allein genügt nicht: Das schicken auch XHR-Anfragen (z. B. jQuery) mit.
+    if accept.contains("application/xhtml+xml") {
         return "subdocument";
     }
     if accept.starts_with("text/css") {
@@ -314,5 +380,27 @@ pub fn guess_kind(url: &str, accept: &str, main_frame: bool) -> &'static str {
         "mp4" | "webm" | "mp3" | "m4a" | "ogg" | "m3u8" | "ts" | "mpd" => "media",
         "html" | "htm" => "subdocument",
         _ => "xmlhttprequest",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preprocessor() {
+        let text = "a\n!#if cap_html_filtering\nb\n!#else\nc\n!#endif\n!#if env_mobile\nd\n!#else\ne\n!#endif\n\
+                    !#if (adguard_app_ios || !ext_ublock)\nf\n!#if env_chromium\ng\n!#endif\n!#endif\n!#if !env_safari && ext_ublock\nh\n!#endif";
+        assert_eq!(preprocess(text).lines().collect::<String>(), "acdeh");
+    }
+
+    #[test]
+    fn exceptions_win_when_kind_is_ambiguous() {
+        let shield = Shield::with_engine(build_engine(vec![("||x.test^\n@@||x.test/lib$script\n||pop.test^$popup".into(), true)]));
+        let any = |url: &str| shield.check_any(url, "https://a.test/", &["script", "xmlhttprequest"], "GET");
+        assert_eq!(any("https://x.test/lib"), Verdict::Allow);
+        assert_eq!(any("https://x.test/ad"), Verdict::Block);
+        assert_eq!(any("https://pop.test/"), Verdict::Allow);
+        assert_eq!(shield.check("https://pop.test/", "https://a.test/", "popup", "GET"), Verdict::Block);
     }
 }

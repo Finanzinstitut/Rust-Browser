@@ -33,7 +33,7 @@ object Native {
     private external fun rawImport(fd: Int): String
 
     /** Siehe `check` in crates/android/src/lib.rs für das Antwortformat. */
-    external fun check(url: String, page: String, accept: String, dest: String, method: String): ByteArray?
+    external fun check(url: String, page: String, referer: String, accept: String, dest: String, method: String): ByteArray?
     external fun pageScript(url: String): String
     external fun genericCss(query: String): String
     external fun formsScript(): String

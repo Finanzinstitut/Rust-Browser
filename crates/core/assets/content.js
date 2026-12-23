@@ -7,15 +7,13 @@ const attach = () => {
     // adoptedStyleSheets unterliegt im Gegensatz zu <style> nicht der CSP der Seite.
     if (!doc.adoptedStyleSheets.includes(sheet)) doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet];
 };
-let cssText = cfg.css;
 const addCss = css => {
     if (!css) return;
-    cssText += css;
-    sheet.replaceSync(cssText);
+    // In einer Ebene schlägt !important jedes !important aus den Stylesheets der Seite.
+    sheet.insertRule(`@layer ox{${css}}`, sheet.cssRules.length);
     attach();
 };
-sheet.replaceSync(cssText);
-attach();
+addCss(cfg.css);
 
 // --- Prozedurale Filter -------------------------------------------------------------------
 const toMatcher = arg => {
@@ -121,19 +119,23 @@ const flush = () => {
     __oxq(c, i, cfg.exceptions, addCss);
 };
 
-let queued = false;
+let queued = false, pause = 60;
 const tick = () => {
     queued = false;
     attach();
     flush();
-    if (rules.length) runProcedural();
+    if (!rules.length) return;
+    const start = performance.now();
+    runProcedural();
+    // Teure Regeln auf unruhigen Seiten dürfen höchstens etwa ein Zehntel der Zeit kosten.
+    pause = Math.min(2000, Math.max(60, 10 * (performance.now() - start)));
 };
 const schedule = () => {
     if (queued) return;
     queued = true;
-    setTimeout(tick, 60);
+    setTimeout(tick, pause);
 };
-if (useGeneric || rules.length) {
+if (useGeneric || rules.length || cfg.css) {
     new MutationObserver(list => {
         if (useGeneric) {
             for (const m of list) {
