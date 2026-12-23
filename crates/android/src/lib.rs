@@ -5,10 +5,10 @@ use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jint};
 use jni::JNIEnv;
 use oxide_core::adblock::{guess_kind, site_of, Verdict};
+use oxide_core::import::parse_file;
 use oxide_core::Core;
 use serde_json::{json, Value};
 use std::fs::File;
-use std::io::Read;
 use std::os::fd::FromRawFd;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::OnceLock;
@@ -168,9 +168,7 @@ pub extern "system" fn Java_dev_oxide_browser_Native_rawImport<'a>(env: JNIEnv<'
     // SAFETY: Der Aufrufer überträgt den Besitz; die Datei wird hier genau einmal geschlossen.
     let mut file = unsafe { File::from_raw_fd(fd) };
     let r = envelope(|| {
-        let mut data = Vec::new();
-        file.read_to_end(&mut data).map_err(|e| e.to_string())?;
-        core()?.import_bytes(&data)
+        core()?.store_import(parse_file(&mut file)?)
     });
     out(&env, &r)
 }

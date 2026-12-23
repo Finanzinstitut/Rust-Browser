@@ -12,8 +12,13 @@ class CoreError(val code: String) : Exception(
     when (code) {
         "wrong_password" -> "Falsches Master-Passwort"
         "password_too_short" -> "Mindestens 8 Zeichen verwenden"
+        "password_weak" -> "Dieses Master-Passwort ist zu leicht zu erraten"
         "too_many_attempts" -> "Zu viele Versuche, bitte kurz warten"
         "vault_locked" -> "Der Tresor ist gesperrt"
+        "vault_missing" -> "Es gibt noch keinen Tresor"
+        "wrong_key" -> "Schnelles Entsperren passt nicht mehr zu diesem Tresor"
+        "corrupt" -> "Die Tresordaten sind beschädigt"
+        "file_too_large" -> "Die Datei ist zu groß"
         "unknown_format" -> "Dieses Dateiformat kenne ich nicht"
         "nothing_found" -> "In der Datei war nichts zum Importieren"
         "wrong_site" -> "Dieses Login gehört zu einer anderen Seite"

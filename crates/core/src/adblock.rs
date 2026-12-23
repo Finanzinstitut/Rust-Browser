@@ -161,6 +161,10 @@ pub fn site_of(url: &str) -> Option<String> {
 }
 
 pub fn registrable(host: &str) -> String {
+    // Für die Suffixliste wäre 192.168.0.1 die Domain „0.1“.
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return host.to_string();
+    }
     psl::domain_str(host).unwrap_or(host).to_string()
 }
 
@@ -386,6 +390,13 @@ pub fn guess_kind(url: &str, accept: &str, main_frame: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_are_not_domains() {
+        assert_eq!(registrable("192.168.0.1"), "192.168.0.1");
+        assert_eq!(registrable("a.example.co.uk"), "example.co.uk");
+        assert_eq!(site_of("http://[::1]:80/").as_deref(), Some("[::1]"));
+    }
 
     #[test]
     fn preprocessor() {
