@@ -38,17 +38,41 @@ pub struct Bookmark {
 }
 
 pub fn open(path: &Path) -> R<Connection> {
-    let db = Connection::open(path).map_err(err)?;
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    match prepare(path) {
+        // Unlesbare Datenbank beiseitelegen statt bei jedem Start zu scheitern; gelöscht wird nichts.
+        Err(e) if matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)) => {
+            let suffix = format!(".defekt-{}", now());
+            for side in ["", "-wal", "-shm"] {
+                let mut from = path.as_os_str().to_owned();
+                from.push(side);
+                let mut to = from.clone();
+                to.push(&suffix);
+                let _ = std::fs::rename(from, to);
+            }
+            prepare(path)
+        }
+        r => r,
+    }
+    .map_err(err)
+}
+
+fn prepare(path: &Path) -> rusqlite::Result<Connection> {
+    let db = Connection::open(path)?;
     db.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON; PRAGMA cache_size=-16000;
          CREATE TABLE IF NOT EXISTS history(url TEXT PRIMARY KEY, title TEXT NOT NULL, last INTEGER NOT NULL, visits INTEGER NOT NULL);
          CREATE INDEX IF NOT EXISTS history_last ON history(last DESC);
          CREATE TABLE IF NOT EXISTS bookmarks(url TEXT PRIMARY KEY, title TEXT NOT NULL, folder TEXT NOT NULL, created INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);",
-    )
-    .map_err(err)?;
-    crate::vault::create_tables(&db).map_err(err)?;
+    )?;
+    crate::vault::create_tables(&db)?;
     Ok(db)
+}
+
+/// Leert das WAL, damit Gelöschtes nicht dort weiterlebt (`secure_delete` wirkt nur in der Hauptdatei).
+pub fn checkpoint(db: &Connection) {
+    let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
 }
 
 fn storable(url: &str) -> bool {
@@ -76,6 +100,7 @@ pub fn set_title(db: &Connection, url: &str, title: &str) -> R<()> {
 pub fn merge_history(db: &Connection, items: &[Visit]) -> R<usize> {
     let tx = db.unchecked_transaction().map_err(err)?;
     let mut n = 0;
+    let now = now();
     {
         let mut stmt = tx
             .prepare(
@@ -84,7 +109,7 @@ pub fn merge_history(db: &Connection, items: &[Visit]) -> R<usize> {
             )
             .map_err(err)?;
         for v in items.iter().filter(|v| storable(&v.url)) {
-            n += stmt.execute(params![v.url, v.title, v.last, v.visits.max(1)]).map_err(err)?;
+            n += stmt.execute(params![v.url, v.title, v.last.clamp(0, now), v.visits.max(1)]).map_err(err)?;
         }
     }
     tx.commit().map_err(err)?;
@@ -112,19 +137,33 @@ fn like(query: &str) -> String {
 }
 
 pub fn history(db: &Connection, query: &str, limit: i64, offset: i64) -> R<Vec<Visit>> {
-    query_visits(
-        db,
-        "SELECT url,title,last,visits FROM history WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
-         ORDER BY last DESC LIMIT ?2 OFFSET ?3",
-        params![like(query), limit, offset],
-    )
+    if query.is_empty() {
+        let sql = "SELECT url,title,last,visits FROM history ORDER BY last DESC LIMIT ?1 OFFSET ?2";
+        return query_visits(db, sql, params![limit, offset]);
+    }
+    // Häufige Begriffe füllen die Liste schon aus den neuesten Einträgen. Sonst die Tabelle der
+    // Reihe nach lesen (`+last` umgeht den Index): bei 200.000 Einträgen zehnmal schneller.
+    let mut found = Vec::new();
+    for tail in [
+        "AND last>=IFNULL((SELECT last FROM history ORDER BY last DESC LIMIT 1 OFFSET 4000),0) ORDER BY last DESC",
+        "ORDER BY +last DESC",
+    ] {
+        let sql = format!(
+            "SELECT url,title,last,visits FROM history WHERE (url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\') {tail} LIMIT ?2 OFFSET ?3"
+        );
+        found = query_visits(db, &sql, params![like(query), limit, offset])?;
+        if found.len() as i64 == limit {
+            break;
+        }
+    }
+    Ok(found)
 }
 
 /// Häufig und kürzlich besuchte Seiten, höchstens eine je Host.
 pub fn top_sites(db: &Connection, limit: usize) -> R<Vec<Visit>> {
     let all = query_visits(
         db,
-        "SELECT url,title,last,visits FROM history ORDER BY visits*1.0/(1+(?1-last)/604800000.0) DESC LIMIT 200",
+        "SELECT url,title,last,visits FROM history ORDER BY visits*1.0/(1+MAX(0,?1-last)/604800000.0) DESC LIMIT 1000",
         params![now()],
     )?;
     let mut seen = std::collections::HashSet::new();
@@ -146,6 +185,7 @@ pub fn delete_history(db: &Connection, url: Option<&str>, since: Option<i64>) ->
         (None, None) => db.execute("DELETE FROM history", []),
     }
     .map_err(err)?;
+    checkpoint(db);
     Ok(())
 }
 
