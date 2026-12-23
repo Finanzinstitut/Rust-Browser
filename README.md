@@ -16,14 +16,14 @@ Webseiten zeigt die Engine des Systems an: Android System WebView bzw. Microsoft
 
 ## Werbeblocker
 
-Oxide benutzt [adblock-rust](https://github.com/brave/adblock-rust), die Engine von Brave, mit 16 Filterlisten (uBlock Origin, EasyList, EasyPrivacy, Listen gegen Cookie-Banner, EasyList Germany …). Er sperrt Anfragen, entfernt Tracking-Parameter, blendet leere Werbeflächen aus, führt uBlock-Scriptlets aus (z. B. für YouTube) und verwirft Pop-ups, die ohne Klick aufgehen. Die Listen aktualisieren sich täglich.
+Oxide benutzt [adblock-rust](https://github.com/brave/adblock-rust), die Engine von Brave, mit 16 Filterlisten (uBlock Origin, EasyList, EasyPrivacy, Listen gegen Cookie-Banner, AdGuard-Listen für deutsche und mobile Seiten …). Er sperrt Anfragen, entfernt Tracking-Parameter, blendet leere Werbeflächen aus, führt uBlock-Scriptlets aus (z. B. für YouTube) und verwirft Pop-ups, die ohne Klick aufgehen. Die Listen aktualisieren sich täglich.
 
 Kein Blocker erwischt immer alles: Seiten ändern ihre Werbung laufend, und Werbung, die vom selben Server wie der Inhalt kommt, ist manchmal nicht zu unterscheiden. Auf Android kann WebView außerdem Unteranfragen nur sperren oder ersetzen, nicht umschreiben.
 
 ## Passwort-Tresor
 
 - Das Master-Passwort wird mit Argon2id (64 MiB) gestreckt; jeder Eintrag ist einzeln mit XChaCha20-Poly1305 verschlüsselt.
-- Alles bleibt auf dem Gerät. Ein vergessenes Master-Passwort lässt sich nicht zurücksetzen.
+- Alles bleibt auf dem Gerät. Ein vergessenes Master-Passwort lässt sich nicht zurücksetzen. Ändern kannst du es unten in der Passwortliste.
 - Ausgefüllt wird nur auf der passenden Domain und nur nach Antippen.
 - Android: Entsperren per Fingerabdruck oder Gesicht über den Hardware-Schlüsselspeicher, Sperre nach einer Minute im Hintergrund, keine Bildschirmfotos.
 
