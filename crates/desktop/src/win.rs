@@ -44,6 +44,11 @@ pub fn glass(window: &Window) -> bool {
             size_of_val(&corners) as u32,
         );
     }
+    // Transparenzeffekte können in Windows abgeschaltet sein (Einstellung, Energiesparen, Grafikkarte).
+    let effects = windows::UI::ViewManagement::UISettings::new().and_then(|s| s.AdvancedEffectsEnabled());
+    if effects == Ok(false) {
+        return false;
+    }
     window_vibrancy::apply_acrylic(window, Some((18, 15, 28, 160))).is_ok()
 }
 

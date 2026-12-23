@@ -320,7 +320,10 @@ private fun BoxScope.BottomBar(
         if (!atTop) Chips(browser, backdrop)
         // Beim Tippen in der Seite gehört der Platz über der Tastatur der Seite.
         if (!typing) Row(
-            Modifier.padding(horizontal = side.coerceAtLeast(0.dp)).fillMaxWidth().height(h).glass(backdrop, 30.dp)
+            Modifier.padding(horizontal = side.coerceAtLeast(0.dp)).fillMaxWidth().height(h)
+                // Außen, damit Wischen und langes Drücken das Antippen zuerst abfangen können.
+                .press(scaleTo = .97f) { if (compact) { browser.barCompact = false; browser.barMini = false } else if (!browser.finding) currentShow(Sheet.Search) }
+                .glass(backdrop, 30.dp)
                 .pointerInput(browser) {
                     var axis = 0
                     val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
@@ -371,7 +374,6 @@ private fun BoxScope.BottomBar(
                         onDragCancel = { moving = false; scope.launch { move.animateTo(0f, bouncy()) } },
                     ) { change, drag -> change.consume(); scope.launch { move.snapTo(move.value + drag.y) } }
                 }
-                .press(scaleTo = .97f) { if (compact) { browser.barCompact = false; browser.barMini = false } else if (!browser.finding) currentShow(Sheet.Search) }
                 .padding(horizontal = 6.dp),
             Arrangement.SpaceBetween, Alignment.CenterVertically,
         ) {

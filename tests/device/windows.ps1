@@ -19,7 +19,7 @@ function Shot($name) {
 function Keys($k, $wait = 1.5) { [Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds ($wait * 1000) }
 $app = Start-Process $Exe -PassThru
 Start-Sleep 9; $app.Refresh(); [W]::SetForegroundWindow($app.MainWindowHandle) | Out-Null; Shot 'start'
-Keys '^l' 1; Keys 'http://localhost:8098/' 1; Shot 'eingabe'; Keys '{ENTER}' 1.5; Shot 'laedt'; Start-Sleep 7; Shot 'seite'
+Keys '^l' 1; Keys 'http://localtest.me:8098/' 1; Shot 'eingabe'; Keys '{ENTER}' 1.5; Shot 'laedt'; Start-Sleep 7; Shot 'seite'
 Keys '^h' 2; Shot 'verlauf'; Keys '{ESC}' 1
 Keys '^t' 3; Shot 'neuer_tab'
 Keys '^w' 2; Shot 'geschlossen'

@@ -1,4 +1,6 @@
-"""Testseite für echte Geräte: meldet, welche Werbung durchkam. Ergebnisse landen in results.txt."""
+"""Testseite für echte Geräte: meldet, welche Werbung durchkam. Ergebnisse landen in results.txt.
+
+Aufrufen über http://localtest.me (zeigt auf 127.0.0.1): localhost nehmen die Filterlisten aus."""
 import http.server, sys, urllib.parse
 
 PAGE = """<!doctype html><html lang=de><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Oxide-Testseite</title>

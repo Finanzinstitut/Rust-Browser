@@ -19,10 +19,10 @@ adb shell settings put system screen_off_timeout 1800000
 adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural 2>/dev/null; wait_ 3
 adb logcat -c
 adb shell am start -W -n $app/.MainActivity; wait_ 5; shot start
-adb shell am start -W -a android.intent.action.VIEW -d http://localhost:8098/ $app; wait_ 7; shot seite
+adb shell am start -W -a android.intent.action.VIEW -d http://localtest.me:8098/ $app; wait_ 7; shot seite
 swipe .5 500 .5 200 300; shot gescrollt
 swipe .5 200 .5 700 300; shot zurueckgescrollt
-adb shell am start -a android.intent.action.VIEW -d http://localhost:8098/zwei $app; wait_ 4
+adb shell am start -a android.intent.action.VIEW -d http://localtest.me:8098/zwei $app; wait_ 4
 swipe .3 54 .9 54 250; shot tabwechsel
 tap .5 54 2.5; shot suche
 adb shell input text test; wait_ 2; shot vorschlaege
