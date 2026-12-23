@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/core"]
+default-members = ["crates/core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+# Argon2 und die Filterengine sind in Debug-Builds sonst unbenutzbar langsam.
+[profile.dev.package."*"]
+opt-level = 2

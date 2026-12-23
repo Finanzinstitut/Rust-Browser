@@ -1,0 +1,9 @@
+example.test##.host-ad
+example.test##div.card:has-text(Anzeige)
+example.test##span.label:has-text(/^Sponsored$/):upward(2)
+example.test##.inline:style(opacity: 0.5 !important)
+example.test##.gone:remove()
+example.test##.sticky:remove-class(sticky)
+example.test##div:matches-css(position: fixed):has-text(Newsletter)
+example.test##+js(set, adsAllowed, false)
+##.generic-banner
