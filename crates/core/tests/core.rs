@@ -240,7 +240,7 @@ fn omnibox_resolution() {
     assert_eq!(r("http://x.y/"), "http://x.y/");
     assert_eq!(r("localhost:8080/a"), "http://localhost:8080/a");
     assert_eq!(r("192.168.0.1"), "http://192.168.0.1/");
-    for search in ["wetter berlin", "rust", "main.foo", "3.5", "c++", "a@b.de", "javascript:alert(1)", "file:///etc/passwd", "was ist x.de?", "foo.."] {
+    for search in ["wetter berlin", "rust", "main.nixda", "3.5", "c++", "a@b.de", "javascript:alert(1)", "file:///etc/passwd", "was ist x.de?", "foo.."] {
         assert!(r(search).starts_with("https://www.google.com/search?q="), "{search} -> {}", r(search));
     }
     assert_eq!(r("a&b c"), "https://www.google.com/search?q=a%26b+c");

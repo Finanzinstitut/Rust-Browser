@@ -1,0 +1,820 @@
+use base64::prelude::*;
+use oxide_core::Core;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Weak;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tao::dpi::{LogicalPosition, LogicalSize};
+use tao::event_loop::{EventLoop, EventLoopProxy};
+use tao::window::{Fullscreen, ResizeDirection, Window, WindowBuilder};
+use wry::http::{Request, Response};
+use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
+
+const START: &str = if cfg!(windows) { "http://oxide.localhost/" } else { "oxide://localhost/" };
+const FRAME: f64 = 6.0;
+
+pub enum Event {
+    /// Nachricht der eigenen Oberfläche (privilegiert).
+    Ui(String),
+    /// Nachricht einer Webseite (nicht vertrauenswürdig).
+    Page { tab: u32, source: String, body: String },
+    Reply { id: u64, result: Result<Value, String> },
+    Url(u32, String),
+    Title(u32, String),
+    Icon(u32, String),
+    Loading(u32, bool),
+    Loaded(u32, String),
+    History(u32, bool, bool),
+    Blocked(u32),
+    OpenTab(String),
+    CloseTab(u32),
+    Fullscreen(bool),
+    Snapshot(Option<Vec<u8>>),
+    Key(&'static str),
+    DownloadStart(String, PathBuf),
+    DownloadEnd(String, bool),
+}
+
+#[derive(Default)]
+struct Tab {
+    id: u32,
+    view: Option<WebView>,
+    #[cfg(windows)]
+    hooks: Option<crate::win::Hooks>,
+    url: String,
+    title: String,
+    icon: String,
+    loading: bool,
+    back: bool,
+    fwd: bool,
+    blocked: u32,
+    zoom: f64,
+}
+
+struct Download {
+    url: String,
+    name: String,
+    state: &'static str,
+}
+
+pub struct App {
+    pub me: Weak<RefCell<App>>,
+    pub quit: bool,
+    // Reihenfolge ist wichtig: Webviews müssen vor dem Fenster verworfen werden.
+    tabs: Vec<Tab>,
+    ui: WebView,
+    context: WebContext,
+    window: Window,
+    core: Arc<Core>,
+    proxy: EventLoopProxy<Event>,
+    active: u32,
+    next_id: u32,
+    top: f64,
+    overlay: bool,
+    fullscreen: bool,
+    glass: bool,
+    ready: bool,
+    dirty: bool,
+    sent: Instant,
+    closed: Vec<String>,
+    downloads: Vec<Download>,
+    blocked_total: u64,
+    import: Arc<Mutex<Option<PathBuf>>>,
+}
+
+#[derive(Deserialize)]
+struct Call {
+    id: u64,
+    method: String,
+    #[serde(default)]
+    args: Value,
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn ui_asset(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let (mime, body): (&str, &'static [u8]) = match request.uri().path() {
+        "/" => ("text/html", include_bytes!("../ui/index.html")),
+        "/style.css" => ("text/css", include_bytes!("../ui/style.css")),
+        "/app.js" => ("text/javascript", include_bytes!("../ui/app.js")),
+        _ => return Response::builder().status(404).body(Cow::Borrowed(&b""[..])).expect("response"),
+    };
+    Response::builder()
+        .header("content-type", format!("{mime}; charset=utf-8"))
+        .header("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https: http:")
+        .body(Cow::Borrowed(body))
+        .expect("response")
+}
+
+impl App {
+    pub fn new(event_loop: &EventLoop<Event>, proxy: EventLoopProxy<Event>) -> Result<App, String> {
+        let dir = std::env::var_os("OXIDE_DATA")
+            .map(PathBuf::from)
+            .or_else(|| dirs::data_local_dir().map(|d| d.join("Oxide")))
+            .ok_or("Kein Datenordner gefunden")?;
+        let core = Arc::new(Core::open(&dir)?);
+        let settings = core.call("settings", &json!({}))?;
+        let size = |k: &str, d: f64| settings["window"][k].as_f64().unwrap_or(d);
+
+        let mut builder = WindowBuilder::new()
+            .with_title("Oxide")
+            .with_decorations(false)
+            .with_transparent(cfg!(windows))
+            .with_inner_size(LogicalSize::new(size("w", 1280.0), size("h", 820.0)))
+            .with_min_inner_size(LogicalSize::new(640.0, 420.0))
+            .with_maximized(settings["window"]["max"].as_bool().unwrap_or(false));
+        #[cfg(windows)]
+        {
+            use tao::platform::windows::WindowBuilderExtWindows;
+            builder = builder.with_undecorated_shadow(true);
+        }
+        builder = builder.with_visible(true);
+        let window = builder.build(event_loop).map_err(err)?;
+        #[cfg(windows)]
+        let glass = crate::win::glass(&window);
+        #[cfg(not(windows))]
+        let glass = false;
+
+        let mut context = WebContext::new(Some(dir.join("web")));
+        let ipc = proxy.clone();
+        let ui = WebViewBuilder::new_with_web_context(&mut context)
+            .with_custom_protocol("oxide".into(), |_, r| ui_asset(r))
+            .with_url("oxide://localhost/")
+            .with_transparent(true)
+            .with_devtools(cfg!(debug_assertions))
+            .with_navigation_handler(|url| url.starts_with(START) || url.starts_with("oxide://localhost"))
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_ipc_handler(move |r| {
+                let _ = ipc.send_event(Event::Ui(r.into_body()));
+            })
+            .with_bounds(placeholder());
+        let ui = child(ui, &window)?;
+
+        let mut app = App {
+            me: Weak::new(),
+            quit: false,
+            tabs: Vec::new(),
+            ui,
+            context,
+            window,
+            blocked_total: settings["blocked_total"].as_u64().unwrap_or(0),
+            core,
+            proxy,
+            active: 0,
+            next_id: 1,
+            top: 92.0,
+            overlay: false,
+            fullscreen: false,
+            glass,
+            ready: false,
+            dirty: true,
+            sent: Instant::now(),
+            closed: Vec::new(),
+            downloads: Vec::new(),
+            import: Arc::default(),
+        };
+        app.restore(&settings);
+        app.relayout();
+        Ok(app)
+    }
+
+    fn restore(&mut self, settings: &Value) {
+        if settings["restore"].as_bool().unwrap_or(true) {
+            for t in settings["session"]["tabs"].as_array().into_iter().flatten() {
+                let id = self.push_tab(t["url"].as_str().unwrap_or(""), None);
+                self.tab(id).expect("neu").title = t["title"].as_str().unwrap_or("").into();
+            }
+        }
+        let index = settings["session"]["active"].as_u64().unwrap_or(0) as usize;
+        self.active = self.tabs.get(index).or(self.tabs.first()).map_or(0, |t| t.id);
+        if let Some(url) = std::env::args().nth(1).filter(|u| u.starts_with("http")) {
+            self.active = self.push_tab(&url, None);
+        }
+        if self.tabs.is_empty() {
+            self.active = self.push_tab("", None);
+        }
+    }
+
+    pub fn save_session(&self) {
+        let tabs: Vec<_> = self.tabs.iter().map(|t| json!({"url": t.url, "title": t.title})).collect();
+        let active = self.tabs.iter().position(|t| t.id == self.active).unwrap_or(0);
+        let mut window = json!({"max": self.window.is_maximized()});
+        if !self.window.is_maximized() && !self.fullscreen {
+            let s = self.window.inner_size().to_logical::<f64>(self.window.scale_factor());
+            window["w"] = json!(s.width);
+            window["h"] = json!(s.height);
+        }
+        for (key, value) in [
+            ("session", json!({"tabs": tabs, "active": active})),
+            ("window", window),
+            ("blocked_total", json!(self.blocked_total)),
+        ] {
+            let _ = self.core.call("set", &json!({"key": key, "value": value}));
+        }
+    }
+
+    // --- Oberfläche ----------------------------------------------------------------------------
+
+    fn emit(&self, kind: &str, data: Value) {
+        let _ = self.ui.evaluate_script(&format!("window.__event?.({}, {data})", json!(kind)));
+    }
+
+    fn reply(&self, id: u64, result: Result<Value, String>) {
+        let (ok, value) = match result {
+            Ok(v) => (true, v),
+            Err(e) => (false, json!(e)),
+        };
+        let _ = self.ui.evaluate_script(&format!("window.__reply({id}, {ok}, {value})"));
+    }
+
+    /// Schickt geänderten Zustand höchstens alle 60 ms; liefert sonst die Restwartezeit.
+    pub fn flush(&mut self) -> Option<Duration> {
+        const EVERY: Duration = Duration::from_millis(60);
+        if !self.dirty || !self.ready {
+            return None;
+        }
+        let since = self.sent.elapsed();
+        if since < EVERY {
+            return Some(EVERY - since);
+        }
+        self.dirty = false;
+        self.sent = Instant::now();
+        let url = self.tabs.iter().find(|t| t.id == self.active).map(|t| t.url.clone()).unwrap_or_default();
+        let ask = |m: &str| self.core.call(m, &json!({"url": url})).unwrap_or(Value::Null);
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                json!({"id": t.id, "url": t.url, "title": t.title, "icon": t.icon, "loading": t.loading,
+                       "back": t.back, "fwd": t.fwd, "blocked": t.blocked})
+            })
+            .collect();
+        self.emit(
+            "state",
+            json!({"tabs": tabs, "active": self.active, "maximized": self.window.is_maximized(),
+                   "bookmarked": ask("bookmarked"), "shield": ask("shield_site"), "blocked_total": self.blocked_total}),
+        );
+        None
+    }
+
+    pub fn relayout(&mut self) {
+        let size = self.window.inner_size().to_logical::<f64>(self.window.scale_factor());
+        let full = Rect { position: LogicalPosition::new(0.0, 0.0).into(), size: LogicalSize::new(size.width, size.height).into() };
+        let _ = self.ui.set_bounds(full);
+        let frame = if self.window.is_maximized() { 0.0 } else { FRAME };
+        let page = Rect {
+            position: LogicalPosition::new(frame, self.top).into(),
+            size: LogicalSize::new((size.width - 2.0 * frame).max(1.0), (size.height - self.top - frame).max(1.0)).into(),
+        };
+        let bounds = if self.fullscreen { full } else { page };
+        for t in &self.tabs {
+            if let Some(v) = &t.view {
+                let shown = t.id == self.active && !self.overlay && !t.url.is_empty();
+                if shown {
+                    let _ = v.set_bounds(bounds);
+                    #[cfg(windows)]
+                    crate::win::round(v, if self.fullscreen || frame == 0.0 { 0 } else { (12.0 * self.window.scale_factor()) as i32 });
+                }
+                let _ = v.set_visible(shown);
+            }
+        }
+        self.dirty = true;
+    }
+
+    // --- Tabs ----------------------------------------------------------------------------------
+
+    fn tab(&mut self, id: u32) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    fn current(&mut self) -> Option<&mut Tab> {
+        self.tab(self.active)
+    }
+
+    /// Legt einen Tab an, direkt hinter `after` oder am Ende. Die Webview entsteht erst bei Bedarf.
+    fn push_tab(&mut self, url: &str, after: Option<u32>) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let at = after.and_then(|a| self.tabs.iter().position(|t| t.id == a)).map_or(self.tabs.len(), |i| i + 1);
+        self.tabs.insert(at, Tab { id, url: url.into(), zoom: 1.0, ..Default::default() });
+        id
+    }
+
+    fn select(&mut self, id: u32) {
+        self.active = id;
+        let load = self.tab(id).filter(|t| t.view.is_none() && !t.url.is_empty()).map(|t| t.url.clone());
+        if let Some(url) = load {
+            self.load(id, &url);
+        }
+        self.relayout();
+        self.focus_page();
+    }
+
+    fn focus_page(&mut self) {
+        if self.overlay {
+            return;
+        }
+        if let Some(v) = self.current().and_then(|t| t.view.as_ref()) {
+            let _ = v.focus();
+        }
+    }
+
+    fn load(&mut self, id: u32, url: &str) {
+        if self.tab(id).is_some_and(|t| t.view.is_none()) {
+            if let Err(e) = self.create_view(id) {
+                return self.emit("toast", json!(e));
+            }
+        }
+        let Some(t) = self.tab(id) else { return };
+        t.url = url.into();
+        t.loading = true;
+        #[cfg(windows)]
+        if let Some(h) = &t.hooks {
+            h.prepare(url);
+        }
+        if let Some(v) = &t.view {
+            let _ = v.load_url(url);
+        }
+        self.dirty = true;
+    }
+
+    fn create_view(&mut self, id: u32) -> Result<(), String> {
+        let send = {
+            let proxy = self.proxy.clone();
+            move |e: Event| {
+                let _ = proxy.send_event(e);
+            }
+        };
+        let (ipc, title, page, start, end) = (send.clone(), send.clone(), send.clone(), send.clone(), send.clone());
+        #[cfg(windows)]
+        let gesture = std::rc::Rc::new(std::cell::Cell::new(false));
+        #[cfg(windows)]
+        let clicked = gesture.clone();
+        let (me, core) = (self.me.clone(), self.core.clone());
+
+        let builder = WebViewBuilder::new_with_web_context(&mut self.context)
+            .with_visible(false)
+            .with_devtools(true)
+            .with_autoplay(false)
+            .with_general_autofill_enabled(false)
+            .with_hotkeys_zoom(true)
+            .with_initialization_script(format!(
+                "(()=>{{if(window!==top)return;const post=window.ipc.postMessage;const __oxform=m=>post(JSON.stringify(m));{}\n}})();",
+                oxide_core::FORMS_JS
+            ))
+            .with_ipc_handler(move |r| {
+                let source = r.uri().to_string();
+                ipc(Event::Page { tab: id, source, body: r.into_body() });
+            })
+            .with_document_title_changed_handler(move |t| title(Event::Title(id, t)))
+            .with_on_page_load_handler(move |e, url| match e {
+                PageLoadEvent::Started => {
+                    page(Event::Url(id, url));
+                    page(Event::Loading(id, true));
+                }
+                PageLoadEvent::Finished => page(Event::Loaded(id, url)),
+            })
+            .with_navigation_handler(|url| !url.starts_with("oxide:") && !url.starts_with("http://oxide.localhost"))
+            .with_download_started_handler(move |url, path| {
+                if path.as_os_str().is_empty() || path.parent().is_none_or(|p| p.as_os_str().is_empty()) {
+                    let name = url.split(['?', '#']).next().and_then(|u| u.rsplit('/').next()).filter(|n| !n.is_empty()).unwrap_or("download");
+                    *path = dirs::download_dir().unwrap_or_else(std::env::temp_dir).join(name);
+                }
+                start(Event::DownloadStart(url, path.clone()));
+                true
+            })
+            .with_download_completed_handler(move |url, _, ok| end(Event::DownloadEnd(url, ok)))
+            .with_new_window_req_handler(move |url, _features| {
+                #[cfg(windows)]
+                let by_user = clicked.get();
+                #[cfg(not(windows))]
+                let by_user = true;
+                // Fenster ohne Klick verwerfen, und auch angeklickte, wenn ihr Ziel Werbung ist.
+                let settings = core.call("settings", &json!({})).unwrap_or_default();
+                let guard = settings["popups"].as_bool().unwrap_or(true);
+                let opener = me.upgrade();
+                let source = opener.as_ref().and_then(|a| a.try_borrow().ok()?.tabs.iter().find(|t| t.id == id).map(|t| t.url.clone())).unwrap_or_default();
+                let ad = ["popup", "document"].iter().any(|k| core.shield.check(&url, &source, k, "GET") != oxide_core::adblock::Verdict::Allow);
+                if guard && (!by_user || ad) {
+                    send(Event::Blocked(id));
+                    return NewWindowResponse::Deny;
+                }
+                #[cfg(windows)]
+                if let Some(app) = opener {
+                    // Echte Fensterbeziehung erhalten, sonst scheitern Anmeldungen per Pop-up.
+                    if let Ok(mut app) = app.try_borrow_mut() {
+                        if let Some(webview) = app.adopt_popup(id, &url) {
+                            return NewWindowResponse::Create { webview };
+                        }
+                    }
+                }
+                if url.starts_with("http") {
+                    send(Event::OpenTab(url));
+                }
+                NewWindowResponse::Deny
+            })
+            .with_bounds(placeholder());
+        let view = child(builder, &self.window)?;
+        #[cfg(windows)]
+        let hooks = crate::win::Hooks::attach(&view, id, self.core.clone(), self.proxy.clone(), gesture).map_err(err)?;
+        let t = self.tab(id).ok_or("Tab geschlossen")?;
+        t.view = Some(view);
+        #[cfg(windows)]
+        {
+            t.hooks = Some(hooks);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn adopt_popup(&mut self, opener: u32, url: &str) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2> {
+        use wry::WebViewExtWindows;
+        let id = self.push_tab(url, Some(opener));
+        if self.create_view(id).is_err() {
+            self.tabs.retain(|t| t.id != id);
+            return None;
+        }
+        self.active = id;
+        self.relayout();
+        let t = self.tab(id)?;
+        t.hooks.as_ref()?.prepare(url);
+        Some(t.view.as_ref()?.webview())
+    }
+
+    fn close(&mut self, id: u32) {
+        let Some(i) = self.tabs.iter().position(|t| t.id == id) else { return };
+        let gone = self.tabs.remove(i);
+        if !gone.url.is_empty() {
+            self.closed.push(gone.url.clone());
+        }
+        drop(gone);
+        if self.tabs.is_empty() {
+            self.push_tab("", None);
+        }
+        if self.active == id {
+            let next = self.tabs[i.min(self.tabs.len() - 1)].id;
+            self.select(next);
+        }
+        self.dirty = true;
+        self.save_session();
+    }
+
+    // --- Ereignisse ----------------------------------------------------------------------------
+
+    pub fn handle(&mut self, event: Event) {
+        match event {
+            Event::Ui(body) => {
+                if let Ok(call) = serde_json::from_str::<Call>(&body) {
+                    self.ui_call(call);
+                }
+            }
+            Event::Page { tab, source, body } => self.page_message(tab, &source, &body),
+            Event::Reply { id, result } => self.reply(id, result),
+            Event::Url(id, url) => {
+                if let Some(t) = self.tab(id).filter(|_| url.starts_with("http")) {
+                    if oxide_core::vault::host(&t.url) != oxide_core::vault::host(&url) {
+                        t.icon.clear();
+                    }
+                    t.url = url;
+                }
+            }
+            Event::Title(id, title) => {
+                if let Some(t) = self.tab(id) {
+                    t.title = title.clone();
+                    let url = t.url.clone();
+                    let _ = self.core.call("title", &json!({"url": url, "title": title}));
+                }
+            }
+            Event::Icon(id, icon) => {
+                if let Some(t) = self.tab(id) {
+                    t.icon = icon;
+                }
+            }
+            Event::Loading(id, on) => {
+                if let Some(t) = self.tab(id) {
+                    t.loading = on;
+                    if on {
+                        t.blocked = 0;
+                    }
+                }
+            }
+            Event::Loaded(id, url) => {
+                if let Some(t) = self.tab(id) {
+                    t.loading = false;
+                    let title = t.title.clone();
+                    let _ = self.core.call("visit", &json!({"url": url, "title": title}));
+                    self.save_session();
+                }
+            }
+            Event::History(id, back, fwd) => {
+                if let Some(t) = self.tab(id) {
+                    (t.back, t.fwd) = (back, fwd);
+                }
+            }
+            Event::Blocked(id) => {
+                self.blocked_total += 1;
+                if let Some(t) = self.tab(id) {
+                    t.blocked += 1;
+                }
+            }
+            Event::OpenTab(url) => {
+                let id = self.push_tab(&url, Some(self.active));
+                self.select(id);
+            }
+            Event::CloseTab(id) => self.close(id),
+            Event::Fullscreen(on) => self.set_fullscreen(on),
+            Event::Snapshot(jpeg) => {
+                let data = jpeg.map(|j| format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(j)));
+                self.emit("snapshot", json!(data));
+                return;
+            }
+            Event::Key(action) => {
+                if matches!(action, "address" | "find" | "history" | "bookmarks" | "downloads" | "new_tab") {
+                    let _ = self.ui.focus();
+                }
+                self.emit("key", json!(action));
+                return;
+            }
+            Event::DownloadStart(url, path) => {
+                let name = path.file_name().map_or_else(|| url.clone(), |n| n.to_string_lossy().into_owned());
+                self.emit("toast", json!(format!("Download gestartet: {name}")));
+                self.downloads.insert(0, Download { url, name, state: "active" });
+                self.emit("downloads", Value::Null);
+            }
+            Event::DownloadEnd(url, ok) => {
+                if let Some(d) = self.downloads.iter_mut().find(|d| d.url == url && d.state == "active") {
+                    d.state = if ok { "done" } else { "failed" };
+                    let text = format!("{}: {}", if ok { "Heruntergeladen" } else { "Download fehlgeschlagen" }, d.name);
+                    self.emit("toast", json!(text));
+                    self.emit("downloads", Value::Null);
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn set_fullscreen(&mut self, on: bool) {
+        self.fullscreen = on;
+        self.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+        self.relayout();
+    }
+
+    /// Nachrichten aus Webseiten. Alles hierin kann von der Seite gefälscht sein; es löst deshalb
+    /// nie mehr aus als einen Vorschlag, den der Nutzer bestätigt.
+    fn page_message(&mut self, id: u32, source: &str, body: &str) {
+        if body.len() > 2_000_000 {
+            return;
+        }
+        let Ok(m) = serde_json::from_str::<Value>(body) else { return };
+        let list = |k: &str| -> Vec<String> { serde_json::from_value(m[k].clone()).unwrap_or_default() };
+        match m["t"].as_str() {
+            Some("css") => {
+                let Some(callback) = m["k"].as_str().filter(|k| k.len() < 40 && k.bytes().all(|b| b.is_ascii_alphanumeric())) else { return };
+                let css = self.core.shield.generic_css(&list("c"), &list("i"), &list("x").into_iter().collect());
+                if let Some(v) = self.tab(id).and_then(|t| t.view.as_ref()).filter(|_| !css.is_empty()) {
+                    let _ = v.evaluate_script(&format!("window[{}]?.({})", json!(callback), json!(css)));
+                }
+            }
+            Some("login") if id == self.active => self.emit("login_form", json!({"url": source})),
+            Some("submit") if id == self.active => {
+                self.emit("login_submit", json!({"url": source, "username": m["u"], "password": m["p"]}));
+            }
+            _ => {}
+        }
+    }
+
+    /// Führt `work` außerhalb des UI-Threads aus und beantwortet damit den Aufruf `id`.
+    fn background(&self, id: u64, work: impl FnOnce() -> Result<Value, String> + Send + 'static) {
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = work();
+            let _ = proxy.send_event(Event::Reply { id, result });
+        });
+    }
+
+    fn ui_call(&mut self, Call { id, method, args }: Call) {
+        let Some(name) = method.strip_prefix("host.") else {
+            let core = self.core.clone();
+            let refresh = matches!(method.as_str(), "shield_site" | "set" | "filters_update");
+            self.background(id, move || core.call(&method, &args));
+            #[cfg(windows)]
+            if refresh {
+                self.tabs.iter().filter_map(|t| t.hooks.as_ref()).for_each(|h| h.reset());
+            }
+            self.dirty |= refresh;
+            return;
+        };
+        match name {
+            "import_pick" => {
+                let slot = self.import.clone();
+                return self.background(id, move || {
+                    let file = pick_file();
+                    let picked = file.is_some();
+                    *slot.lock().unwrap() = file;
+                    Ok(json!(picked))
+                });
+            }
+            "import_run" => {
+                let (slot, core) = (self.import.clone(), self.core.clone());
+                return self.background(id, move || {
+                    let path = slot.lock().unwrap().clone().ok_or("nothing_found")?;
+                    core.import_bytes(&std::fs::read(path).map_err(err)?)
+                });
+            }
+            _ => {}
+        }
+        let result = self.host_call(name, &args);
+        self.reply(id, result);
+        self.dirty = true;
+    }
+
+    fn host_call(&mut self, name: &str, a: &Value) -> Result<Value, String> {
+        let id = a["id"].as_u64().map_or(self.active, |i| i as u32);
+        match name {
+            "ready" => {
+                self.ready = true;
+                self.select(self.active);
+                return Ok(json!(self.glass));
+            }
+            "about" => return Ok(json!({"version": env!("CARGO_PKG_VERSION"), "blocked_total": self.blocked_total})),
+            "tab_new" => {
+                let url = a["url"].as_str().unwrap_or("").to_string();
+                let id = self.push_tab(&url, None);
+                self.select(id);
+                if url.is_empty() {
+                    let _ = self.ui.focus();
+                }
+            }
+            "tab_close" => self.close(id),
+            "tab_select" => self.select(id),
+            "tab_reopen" => {
+                if let Some(url) = self.closed.pop() {
+                    let id = self.push_tab(&url, None);
+                    self.select(id);
+                }
+            }
+            "tab_order" => {
+                let order: Vec<u32> = serde_json::from_value(a["ids"].clone()).map_err(err)?;
+                self.tabs.sort_by_key(|t| order.iter().position(|i| *i == t.id).unwrap_or(usize::MAX));
+            }
+            "go" => {
+                let url = a["url"].as_str().filter(|u| u.starts_with("http")).ok_or("Ungültige Adresse")?.to_string();
+                self.load(self.active, &url);
+                self.relayout();
+            }
+            "layout" => {
+                self.top = a["top"].as_f64().unwrap_or(92.0);
+                self.relayout();
+            }
+            "overlay" => {
+                if a["on"].as_bool() == Some(true) {
+                    let shown = !self.overlay;
+                    #[cfg(windows)]
+                    if let Some(v) = self.current().and_then(|t| t.view.as_ref()).filter(|_| shown) {
+                        if crate::win::snapshot(v, self.proxy.clone()).is_ok() {
+                            return Ok(Value::Null);
+                        }
+                    }
+                    if shown {
+                        let _ = self.proxy.send_event(Event::Snapshot(None));
+                    }
+                } else {
+                    self.overlay = false;
+                    self.relayout();
+                    self.focus_page();
+                }
+            }
+            "overlay_ready" => {
+                self.overlay = true;
+                self.relayout();
+                let _ = self.ui.focus();
+            }
+            "focus_ui" => self.ui.focus().map_err(err)?,
+            "focus_page" => self.focus_page(),
+            "win_min" => self.window.set_minimized(true),
+            "win_max" => {
+                self.window.set_maximized(!self.window.is_maximized());
+                self.relayout();
+            }
+            "win_close" => self.quit = true,
+            "win_drag" => self.window.drag_window().map_err(err)?,
+            "win_resize" => {
+                use ResizeDirection::*;
+                let dir = match a["dir"].as_str().unwrap_or("") {
+                    "n" => North,
+                    "s" => South,
+                    "w" => West,
+                    "e" => East,
+                    "nw" => NorthWest,
+                    "ne" => NorthEast,
+                    "sw" => SouthWest,
+                    "se" => SouthEast,
+                    d => return Err(format!("Richtung {d}")),
+                };
+                self.window.drag_resize_window(dir).map_err(err)?;
+            }
+            "fullscreen" => self.set_fullscreen(!self.fullscreen),
+            "downloads" => {
+                return Ok(self.downloads.iter().map(|d| json!({"url": d.url, "name": d.name, "state": d.state})).collect::<Vec<_>>().into())
+            }
+            "open_downloads" => {
+                let dir = dirs::download_dir().ok_or("Kein Download-Ordner")?;
+                let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
+                std::process::Command::new(program).arg(dir).spawn().map_err(err)?;
+            }
+            "copy_secret" => {
+                let login = self.core.call("vault_get", a)?;
+                copy_secret(login["password"].as_str().unwrap_or("").to_string())?;
+            }
+            "clear_data" => self.ui.clear_all_browsing_data().map_err(err)?,
+            _ => return self.page_call(name, a),
+        }
+        Ok(Value::Null)
+    }
+
+    /// Aktionen auf der Seite im aktiven Tab.
+    fn page_call(&mut self, name: &str, a: &Value) -> Result<Value, String> {
+        let core = self.core.clone();
+        let Some(t) = self.current() else { return Ok(Value::Null) };
+        let Some(v) = &t.view else { return Ok(Value::Null) };
+        match name {
+            "reload" => v.reload(),
+            "stop" => v.evaluate_script("window.stop()"),
+            "back" => v.go_back(),
+            "forward" => v.go_forward(),
+            "print" => v.print(),
+            "zoom" => {
+                t.zoom = match a["step"].as_i64() {
+                    Some(1) => (t.zoom * 1.1).min(5.0),
+                    Some(-1) => (t.zoom / 1.1).max(0.25),
+                    _ => 1.0,
+                };
+                v.zoom(t.zoom)
+            }
+            "find" => {
+                let fresh = if a["fresh"].as_bool() == Some(true) { "getSelection().removeAllRanges();" } else { "" };
+                v.evaluate_script(&format!("{fresh}window.find({}, false, {}, true)", json!(a["text"].as_str().unwrap_or("")), a["back"].as_bool().unwrap_or(false)))
+            }
+            "fill" => {
+                // Tatsächliche Adresse der Webview prüfen, nicht die zuletzt gemeldete.
+                let script = core.fill_script(a["id"].as_str().unwrap_or(""), &v.url().map_err(err)?)?;
+                v.evaluate_script(&script)
+            }
+            _ => return Err(format!("unknown method: host.{name}")),
+        }
+        .map_err(err)?;
+        Ok(Value::Null)
+    }
+}
+
+/// Größe bis zum ersten `relayout`; X11 lehnt Fenster der Größe 0 ab.
+fn placeholder() -> Rect {
+    Rect { position: LogicalPosition::new(0.0, 0.0).into(), size: LogicalSize::new(100.0, 100.0).into() }
+}
+
+fn child(builder: WebViewBuilder, window: &Window) -> Result<WebView, String> {
+    builder.build_as_child(window).map_err(err)
+}
+
+#[cfg(windows)]
+fn pick_file() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Datei zum Importieren wählen")
+        .add_filter("Browserdaten", &["csv", "html", "htm", "json", "zip", "sqlite"])
+        .add_filter("Alle Dateien", &["*"])
+        .pick_file()
+}
+
+#[cfg(not(windows))]
+fn pick_file() -> Option<PathBuf> {
+    std::env::var_os("OXIDE_IMPORT_FILE").map(PathBuf::from)
+}
+
+/// Kopiert ein Passwort, hält es aus dem Windows-Zwischenablageverlauf heraus und löscht es
+/// nach 30 Sekunden, falls inzwischen nichts anderes kopiert wurde.
+#[cfg(windows)]
+fn copy_secret(secret: String) -> Result<(), String> {
+    use arboard::{Clipboard, SetExtWindows};
+    let mut clip = Clipboard::new().map_err(err)?;
+    clip.set().exclude_from_monitoring().text(secret.clone()).map_err(err)?;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(30));
+        if let Ok(mut clip) = Clipboard::new() {
+            if clip.get_text().is_ok_and(|t| t == secret) {
+                let _ = clip.clear();
+            }
+        }
+    });
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn copy_secret(_: String) -> Result<(), String> {
+    Err("Nur unter Windows verfügbar".into())
+}
