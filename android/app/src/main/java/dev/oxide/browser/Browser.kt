@@ -3,6 +3,7 @@ package dev.oxide.browser
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
@@ -15,7 +16,9 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -41,6 +44,7 @@ class Tab(val id: Long, url: String = "", title: String = "") {
     var parent: Tab? = null
     var frozen: Bundle? = null
     var used = 0L
+    var crashed = 0L
 
     val host get() = hostOf(url)
     val label get() = title.ifEmpty { host.ifEmpty { "Neuer Tab" } }
@@ -84,12 +88,21 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
     private var noticeJob: Job? = null
     private var scrolled = 0
 
+    /** Pop-ups, die noch nichts Vorzeigbares geladen haben. */
+    private val waiting = mutableSetOf<Tab>()
+
+    @Volatile
+    private var session = JSONObject()
+
     val popupGuard get() = flag("popups", true)
     fun flag(key: String, default: Boolean) = settings[key] as? Boolean ?: default
 
     fun set(key: String, value: Any) {
         settings[key] = value
-        scope.launch { Native.call("set", "key" to key, "value" to value) }
+        scope.launch {
+            Native.call("set", "key" to key, "value" to value)
+            if (key == "adblock") tabs.forEach { it.page?.resetFilters() }
+        }
     }
 
     fun restore() {
@@ -104,20 +117,42 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
         select(tabs[(session?.optInt("active") ?: 0).coerceIn(tabs.indices)])
     }
 
-    fun save() {
+    /** Mit [now] auf der Stelle: Beim Verlassen der App kann der Prozess gleich darauf enden. */
+    fun save(now: Boolean = false) {
         val list = JSONArray(tabs.map { JSONObject().put("url", it.url).put("title", it.title) })
-        val session = JSONObject().put("tabs", list).put("active", tabs.indexOf(current).coerceAtLeast(0))
-        val total = blockedTotal
-        scope.launch {
-            Native.call("set", "key" to "session", "value" to session)
-            Native.call("set", "key" to "blocked_total", "value" to total)
+        session = JSONObject().put("tabs", list).put("active", tabs.indexOf(current).coerceAtLeast(0))
+        if (now) write() else scope.launch(Dispatchers.IO) { write() }
+    }
+
+    /** Schreibt immer den neuesten Stand, egal in welcher Reihenfolge wartende Aufrufe drankommen. */
+    @Synchronized
+    private fun write() {
+        runCatching {
+            Native.now("set", "key" to "session", "value" to session)
+            Native.now("set", "key" to "blocked_total", "value" to blockedTotal)
         }
+    }
+
+    /** Hält alle Seiten an, auch die Zeitgeber der Hintergrund-Tabs. */
+    fun pause() {
+        tabs.firstNotNullOfOrNull { it.page }?.pauseTimers()
+        current.page?.onPause()
+    }
+
+    fun resume() {
+        tabs.firstNotNullOfOrNull { it.page }?.resumeTimers()
+        if (current.url.isNotEmpty()) wake(current)
+        current.page?.onResume()
     }
 
     // --- Tabs ---------------------------------------------------------------------------------
 
     fun select(tab: Tab) {
-        if (current !== tab) current.page?.onPause()
+        if (current !== tab) {
+            current.page?.onPause()
+            hideFullscreen()
+            activity.cancelAsk()
+        }
         current = tab
         tab.used = ++clock
         barCompact = false
@@ -135,7 +170,7 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
         tab.page = page
         val state = tab.frozen
         tab.frozen = null
-        if (state == null || page.restoreState(state) == null) page.open(tab.url)
+        if (state == null || !page.thaw(state, tab.url)) page.open(tab.url)
     }
 
     private fun freeze(tab: Tab) {
@@ -146,6 +181,7 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
 
     private fun drop(tab: Tab) {
         val page = tab.page ?: return
+        if (tab === current) hideFullscreen()
         tab.page = null
         (page.parent as? ViewGroup)?.removeView(page)
         page.stopLoading()
@@ -161,24 +197,65 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
         return tab
     }
 
+    /**
+     * Bereitet ein Pop-up vor, ohne es gleich zu zeigen: Führt es zu Werbung, verschwindet es, ohne dass
+     * der Nutzer etwas davon sieht.
+     */
     fun openPopup(opener: Tab, source: String): Page {
-        val tab = Tab(nextId++)
+        val tab = Tab(nextId++, source)
         tab.parent = opener
-        val page = Page(activity, this, tab)
-        page.popupOf = source
+        val page = Page(activity, this, tab, source)
         tab.page = page
-        tab.url = source
-        tabs.add(tabs.indexOf(opener) + 1, tab)
-        select(tab)
+        waiting += tab
+        scope.launch {
+            delay(800)
+            reveal(tab)
+        }
         return page
     }
 
+    fun reveal(tab: Tab) {
+        if (!waiting.remove(tab)) return
+        val i = tabs.indexOf(tab.parent)
+        tabs.add(if (i < 0) tabs.size else i + 1, tab)
+        select(tab)
+    }
+
+    /** Eine Navigation ist verpufft (gesperrt, Download, andere App): Adresse zurücksetzen, leere Tabs aufräumen. */
+    fun abandon(tab: Tab) {
+        val page = tab.page ?: return
+        val url = page.committed
+        page.settle()
+        tab.loading = false
+        when {
+            url != null -> tab.url = url
+            tab in waiting || tab.parent in tabs -> close(tab)
+            else -> clear(tab)
+        }
+    }
+
+    /** Zurück zur Startseite. */
+    private fun clear(tab: Tab) {
+        drop(tab)
+        tab.url = ""
+        tab.title = ""
+        tab.icon = null
+        tab.canBack = false
+        tab.canForward = false
+        tab.loading = false
+        tab.loginOrigin = null
+        save()
+    }
+
     fun close(tab: Tab) {
+        waiting -= tab
         val i = tabs.indexOf(tab)
-        if (i < 0) return
+        if (i < 0) return drop(tab)
         tabs.removeAt(i)
         if (tabs.isEmpty()) tabs += Tab(nextId++)
         if (current === tab) select(tab.parent?.takeIf { it in tabs } ?: tabs[i.coerceAtMost(tabs.lastIndex)])
+        // Sonst hielten Kinder geschlossene Tabs samt Vorschaubild im Speicher.
+        tabs.forEach { if (it.parent === tab) it.parent = tab.parent }
         drop(tab)
         save()
     }
@@ -219,15 +296,7 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
             finding -> stopFind()
             tab.page?.canGoBack() == true -> tab.page?.goBack()
             tab.parent in tabs -> close(tab)
-            tab.url.isNotEmpty() -> {
-                drop(tab)
-                tab.url = ""
-                tab.title = ""
-                tab.icon = null
-                tab.canBack = false
-                tab.loading = false
-                save()
-            }
+            tab.url.isNotEmpty() -> clear(tab)
         }
     }
 
@@ -258,12 +327,20 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
         save()
     }
 
-    fun onCrash(tab: Tab) {
+    /** Alle Tabs teilen sich einen Prozess. [crashed] ist falsch, wenn Android ihn aus Speichernot beendet hat. */
+    fun onCrash(tab: Tab, crashed: Boolean) {
+        waiting -= tab
         drop(tab)
-        if (tab === current) {
-            toast("Die Seite ist abgestürzt und wird neu geladen")
-            wake(tab)
+        // Im Hintergrund erst bei der Rückkehr neu laden, siehe [resume].
+        if (tab !== current || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        val now = SystemClock.elapsedRealtime()
+        if (crashed && tab.crashed > 0 && now - tab.crashed < 15_000) {
+            toast("Die Seite stürzt immer wieder ab")
+            return clear(tab)
         }
+        tab.crashed = now
+        if (crashed) toast("Die Seite ist abgestürzt und wird neu geladen")
+        wake(tab)
     }
 
     fun onPageScroll(tab: Tab, dy: Int, y: Int, atEnd: Boolean) {
@@ -313,7 +390,10 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
 
     fun fill(id: String) {
         val page = current.page ?: return
-        runCatching { page.evaluateJavascript(Native.fillScript(id, page.url.orEmpty()), null) }.onFailure { toast(it.message ?: "Fehler") }
+        val url = page.committed ?: return
+        // Das Skript läuft zeitversetzt; inzwischen könnte eine andere Seite geladen sein.
+        val here = "location.protocol===${JSONObject.quote(Uri.parse(url).scheme + ":")}&&location.hostname===${JSONObject.quote(Uri.parse(url).host)}"
+        runCatching { page.evaluateJavascript("if($here){${Native.fillScript(id, url)}}", null) }.onFailure { toast(it.message ?: "Fehler") }
         current.loginOrigin = null
     }
 
@@ -332,13 +412,13 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
         activity.videoMode(false)
     }
 
-    fun destroy() = tabs.forEach(::drop)
+    fun destroy() = (tabs + waiting).forEach(::drop)
 
+    /** Erst sperren, dann melden: Die Oberfläche fragt auf die Meldung hin den Kern nach dem Zustand. */
     fun lockVault() {
-        scope.launch {
-            Native.call("vault_lock")
-            vaultUnlocked = false
-        }
+        Native.now("vault_lock")
+        vaultUnlocked = false
+        offer = null
     }
 
     fun toast(text: String) {

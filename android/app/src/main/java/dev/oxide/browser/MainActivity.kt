@@ -13,12 +13,16 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.view.PixelCopy
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
+import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -42,6 +46,7 @@ import androidx.lifecycle.lifecycleScope
 import dev.oxide.browser.ui.OxideTheme
 import dev.oxide.browser.ui.OxideUi
 import dev.oxide.browser.ui.isDark
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -51,6 +56,10 @@ import kotlin.coroutines.resume
 
 /** Nach so langer Zeit im Hintergrund schließt sich der Tresor. */
 private const val LOCK_AFTER = 60_000L
+
+/** Kennzeichnet kopierte Passwörter in der Zwischenablage. */
+private const val SECRET = "Oxide"
+private val clipTimer = Handler(Looper.getMainLooper())
 
 /** Frage einer Webseite, die der Nutzer in der App beantwortet. */
 class Ask(val site: String, val what: String, val answer: (Boolean) -> Unit)
@@ -64,7 +73,7 @@ class MainActivity : ComponentActivity() {
     private var files: ValueCallback<Array<Uri>>? = null
     private var afterPermissions: ((Boolean) -> Unit)? = null
     private var lockJob: Job? = null
-    private var clipJob: Job? = null
+    private var stopped = 0L
 
     private val filePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         files?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
@@ -131,14 +140,17 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         lockJob?.cancel()
-        browser.current.page?.onResume()
+        // Im Hintergrund friert Android den Prozess ein, dann läuft `lockJob` nie ab.
+        if (stopped > 0 && SystemClock.elapsedRealtime() - stopped >= LOCK_AFTER) browser.lockVault()
+        browser.resume()
     }
 
     override fun onStop() {
         super.onStop()
-        browser.save()
+        stopped = SystemClock.elapsedRealtime()
+        browser.save(now = true)
         CookieManager.getInstance().flush()
-        if (!isChangingConfigurations) browser.current.page?.onPause()
+        if (!isChangingConfigurations) browser.pause()
         lockJob = lifecycleScope.launch {
             delay(LOCK_AFTER)
             browser.lockVault()
@@ -186,7 +198,13 @@ class MainActivity : ComponentActivity() {
     fun chooseFile(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
         files?.onReceiveValue(null)
         files = callback
+        val types = params.acceptTypes.flatMap { it.split(",") }.map { it.trim() }.mapNotNull {
+            if (it.startsWith(".")) MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.drop(1).lowercase()) ?: "*/*" else it.takeIf { "/" in it }
+        }
         val intent = params.createIntent().apply {
+            // createIntent() reicht mehrere Typen als einen ungültigen weiter.
+            type = types.singleOrNull() ?: "*/*"
+            if (types.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
             if (params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
         return runCatching { filePicker.launch(intent) }.onFailure { files = null }.isSuccess
@@ -195,6 +213,11 @@ class MainActivity : ComponentActivity() {
     private fun question(site: String, what: String, answer: (Boolean) -> Unit) {
         ask?.answer(false)
         ask = Ask(hostOf(site), what) { yes -> ask = null; answer(yes) }
+    }
+
+    /** Die fragende Seite ist nicht mehr zu sehen. */
+    fun cancelAsk() {
+        ask?.answer(false)
     }
 
     private fun withPermissions(names: List<String>, then: (Boolean) -> Unit) {
@@ -218,7 +241,10 @@ class MainActivity : ComponentActivity() {
         }
         question(request.origin.toString(), wanted.joinToString(" und ") { known.getValue(it).first } + " verwenden") { yes ->
             if (!yes) request.deny()
-            else withPermissions(wanted.map { known.getValue(it).second }) { if (it) request.grant(wanted.toTypedArray()) else request.deny() }
+            else withPermissions(wanted.map { known.getValue(it).second }) {
+                val granted = wanted.filter { checkSelfPermission(known.getValue(it).second) == PackageManager.PERMISSION_GRANTED }
+                if (granted.isEmpty()) request.deny() else request.grant(granted.toTypedArray())
+            }
         }
     }
 
@@ -265,16 +291,17 @@ class MainActivity : ComponentActivity() {
 
     fun copySecret(text: String) {
         val clipboard = getSystemService(ClipboardManager::class.java)
-        val clip = ClipData.newPlainText("", text)
+        val clip = ClipData.newPlainText(SECRET, text)
         // ClipDescription.EXTRA_IS_SENSITIVE: Android zeigt dann keine Vorschau des Inhalts.
         clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
         clipboard.setPrimaryClip(clip)
         browser.toast("Kopiert – wird in 30 s aus der Zwischenablage gelöscht")
-        clipJob?.cancel()
-        clipJob = lifecycleScope.launch {
-            delay(30_000)
-            clipboard.clearPrimaryClip()
-        }
+        // Unabhängig von der Activity: Zum Einfügen wechselt man meist die App.
+        clipTimer.removeCallbacksAndMessages(null)
+        clipTimer.postDelayed({
+            // Im Hintergrund ist die Beschreibung nicht lesbar (null); dann lieber löschen.
+            if (clipboard.primaryClipDescription?.let { it.label == SECRET } != false) clipboard.clearPrimaryClip()
+        }, 30_000)
     }
 
     fun isDefault() = getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_BROWSER)
@@ -288,7 +315,11 @@ class MainActivity : ComponentActivity() {
     }
 
     suspend fun enableBiometric(): Boolean {
-        val wrapped = runCatching { Biometric.wrap(this, Native.call("vault_export_key") as String) }.getOrElse { browser.toast("Das hat nicht geklappt"); null } ?: return false
+        val wrapped = runCatching { Biometric.wrap(this, Native.call("vault_export_key") as String) }.getOrElse {
+            if (it is CancellationException) throw it
+            browser.toast("Das hat nicht geklappt")
+            null
+        } ?: return false
         browser.set("biometric", wrapped)
         return true
     }
@@ -301,6 +332,8 @@ class MainActivity : ComponentActivity() {
             val key = Biometric.unwrap(this, wrapped) ?: return false
             Native.call("vault_unlock_key", "key" to key)
             true
+        } catch (e: CancellationException) {
+            throw e // Nur die Ansicht wurde geschlossen; der Schlüssel ist noch gut.
         } catch (_: Exception) {
             // Neue Biometrie eingerichtet oder Schlüssel verloren: Master-Passwort nötig.
             forgetBiometric()

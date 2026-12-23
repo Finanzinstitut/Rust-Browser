@@ -4,11 +4,11 @@
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jint};
 use jni::JNIEnv;
-use oxide_core::adblock::{guess_kind, Verdict};
+use oxide_core::adblock::{guess_kind, site_of, Verdict};
+use oxide_core::import::parse_file;
 use oxide_core::Core;
 use serde_json::{json, Value};
 use std::fs::File;
-use std::io::Read;
 use std::os::fd::FromRawFd;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::OnceLock;
@@ -64,23 +64,48 @@ pub extern "system" fn Java_dev_oxide_browser_Native_rawCall<'a>(
 
 /// Entscheidung zu einer Anfrage: `null` = laden, `[0]` = sperren, `[1, adresse…]` = umschreiben,
 /// `[2, mime…, 0, inhalt…]` = durch Ersatzinhalt beantworten.
+///
+/// `page` ist das oberste Dokument und bestimmt, ob der Schutz an ist; geprüft wird wie bei uBlock
+/// und Brave gegen den anfragenden Frame, den `referer` nennt.
 #[no_mangle]
 pub extern "system" fn Java_dev_oxide_browser_Native_check<'a>(
     mut env: JNIEnv<'a>,
     _: JClass,
     url: JString,
     page: JString,
+    referer: JString,
     accept: JString,
     dest: JString,
     method: JString,
 ) -> JByteArray<'a> {
     let null = || JByteArray::default();
     let Some(core) = CORE.get() else { return null() };
-    let [url, page, accept, dest, method] = [url, page, accept, dest, method].map(|s| text(&mut env, &s));
+    let [url, page, referer, accept, dest, method] =
+        [url, page, referer, accept, dest, method].map(|s| text(&mut env, &s));
     let verdict = catch_unwind(AssertUnwindSafe(|| {
+        if !core.shield.active_on(&page) {
+            return Verdict::Allow;
+        }
+        // Von Stylesheets geladene Bilder und Schriften nennen das Stylesheet statt der Seite.
+        let from_css = referer.split(['?', '#']).next().is_some_and(|p| p.ends_with(".css"));
+        let source = match (&referer, &page) {
+            (r, _) if r.starts_with("http") && !from_css => r.as_str(),
+            (_, p) if p.starts_with("http") => p.as_str(),
+            _ => "", // about:blank als Quelle könnte die Engine nicht lesen und ließe alles durch.
+        };
+        let shield = &core.shield;
+        // Innerhalb derselben Website wird nie eine Seite als Werbung gesperrt.
+        if dest == "navigation" && site_of(&url) == site_of(source) {
+            return Verdict::Allow;
+        }
+        if dest == "popup" || dest == "navigation" {
+            return match shield.check(&url, source, "popup", &method) {
+                Verdict::Allow => shield.check(&url, source, "document", &method),
+                v => v,
+            };
+        }
         let kinds: &[&str] = match dest.as_str() {
             "document" => &["document"],
-            "popup" => &["popup", "document"],
             "iframe" | "frame" => &["subdocument"],
             "script" | "worker" | "sharedworker" | "serviceworker" => &["script"],
             "style" => &["stylesheet"],
@@ -89,20 +114,13 @@ pub extern "system" fn Java_dev_oxide_browser_Native_check<'a>(
             "audio" | "video" | "track" => &["media"],
             "empty" => &["xmlhttprequest"],
             _ => match guess_kind(&url, &accept, false) {
+                "xmlhttprequest" if method == "POST" => &["xmlhttprequest", "ping"],
                 // Ohne Dateiendung sind Skript und XHR nicht zu unterscheiden; beide Regelarten prüfen.
-                "xmlhttprequest" => &["xmlhttprequest", "script"],
+                "xmlhttprequest" => &["script", "xmlhttprequest"],
                 k => &[k][..],
             },
         };
-        let mut rewrite = Verdict::Allow;
-        for kind in kinds {
-            match core.shield.check(&url, &page, kind, &method) {
-                Verdict::Allow => {}
-                r @ Verdict::Rewrite(_) => rewrite = r,
-                v => return v,
-            }
-        }
-        rewrite
+        shield.check_any(&url, source, kinds, &method)
     }))
     .unwrap_or(Verdict::Allow);
     let bytes = match verdict {
@@ -150,9 +168,7 @@ pub extern "system" fn Java_dev_oxide_browser_Native_rawImport<'a>(env: JNIEnv<'
     // SAFETY: Der Aufrufer überträgt den Besitz; die Datei wird hier genau einmal geschlossen.
     let mut file = unsafe { File::from_raw_fd(fd) };
     let r = envelope(|| {
-        let mut data = Vec::new();
-        file.read_to_end(&mut data).map_err(|e| e.to_string())?;
-        core()?.import_bytes(&data)
+        core()?.store_import(parse_file(&mut file)?)
     });
     out(&env, &r)
 }
