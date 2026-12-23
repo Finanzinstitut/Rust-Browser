@@ -37,6 +37,34 @@ swipe .5 54 .5 400 250 2; shot tabs
 adb shell input keyevent BACK; wait_ 1.5
 adb shell input motionevent DOWN 2 $((H/2)); for x in 20 60 120 200 280; do adb shell input motionevent MOVE $((W*x/1080)) $((H/2)); done; wait_ .3; shot zurueckgeste
 adb shell input motionevent UP $((W*280/1080)) $((H/2)); wait_ 2; shot nach_geste
+# --- Import, Tresor, Ausfüllen
+# Tippt auf ein Element mit diesem Text (nur in Fenstern ohne Daueranimation, also außerhalb von Oxide).
+tap_text() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  local at; at=$(adb exec-out cat /sdcard/ui.xml | python3 -c "
+import re,sys
+m=re.search(r'text=\"[^\"]*'+re.escape(sys.argv[1])+r'[^\"]*\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]', sys.stdin.read())
+print((int(m[1])+int(m[3]))//2, (int(m[2])+int(m[4]))//2) if m else sys.exit(1)" "$1") || { echo "FEHLER: '$1' nicht gefunden"; return 1; }
+  adb shell input tap $at; wait_ 2
+}
+secure() { shot "$1" >/dev/null; mkdir -p tmp; adb emu screenrecord screenshot "$out/tmp" >/dev/null 2>&1; sleep 1; mv "$(ls -t tmp/*.png | head -1)" "$(printf %02d-%s.png $n "$1")"; echo "$1 (gesichert)"; }
+top() { adb shell input tap "$(python3 -c "print(int($W*$1))")" "$(python3 -c "print(int($2*$D/160))")"; wait_ "${3:-1.2}"; } # y in dp von oben
+printf 'name,url,username,password,note\nTest,http://localtest.me:8098/,anna,"Geheim,123!",\nShop,https://shop.example/,anna@example.org,abc,\n' > passwoerter.csv
+adb push passwoerter.csv /sdcard/Download/ >/dev/null
+tap .91 54 2; tap .68 60 2                       # Menü → Import
+top .5 249 4; tap_text passwoerter.csv; wait_ 3  # Datei auswählen → verlangt erst einen Tresor
+secure tresor_anlegen
+top .4 278 1; adb shell input text Testpasswort9; wait_ .5; top .4 365 1; adb shell input text Testpasswort9; adb shell input keyevent ENTER; wait_ 7
+secure importiert
+tap .5 62 3; secure passwoerter
+adb shell input keyevent BACK; wait_ 1; adb shell am start -a android.intent.action.VIEW -d http://localtest.me:8098/login $app >/dev/null; wait_ 6; shot anmeldung
+tap .4 130 3; shot ausgefuellt
+# --- Hell, quer, Leiste versetzen
+adb shell input swipe $((W/2)) $((H-54*D/160)) $((W/2)) $((H-54*D/160)) 600; adb shell input motionevent DOWN $((W/2)) $((H-54*D/160)); wait_ .8
+for y in 80 60 40 20 15; do adb shell input motionevent MOVE $((W/2)) $((H*y/100)); done; shot leiste_ziehen
+adb shell input motionevent UP $((W/2)) $((H*15/100)); wait_ 2; shot leiste_oben
+adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 1; wait_ 4; shot quer
+adb shell settings put system user_rotation 0; wait_ 3
 adb shell pidof $app || echo "FEHLER: App läuft nicht mehr"
 adb logcat -d | grep -E "AndroidRuntime|FATAL|oxide|Oxide|$app.*(E|F) " | tail -40 > log.txt
 echo "--- Ergebnisse der Testseite"; cat results.txt

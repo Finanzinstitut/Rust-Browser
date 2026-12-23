@@ -21,6 +21,9 @@ await load('werbebild','img','https://ad.doubleclick.net/ddm/ad/x.gif');
 await new Promise(d=>setTimeout(d,1500));
 say('banner',getComputedStyle(banner).display==='none'?'ausgeblendet':'SICHTBAR');
 fetch('/result?'+encodeURIComponent(JSON.stringify(r)))})()</script>"""
+LOGIN = b"""<!doctype html><meta name=viewport content='width=device-width'><title>Anmeldung</title><body style='background:#eef3ff;font:20px system-ui;padding:24px'><h1>Anmeldung</h1>
+<form><input name=user autocomplete=username style='font:inherit;padding:12px;display:block;margin:12px 0'><input type=password autocomplete=current-password style='font:inherit;padding:12px'></form><script>
+document.querySelector('[type=password]').addEventListener('input',e=>fetch('/result?'+encodeURIComponent(JSON.stringify({ausgefuellt:[document.forms[0].user.value,e.target.value]}))))</script>"""
 GIF = bytes.fromhex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002014400 3b".replace(" ", ""))
 
 
@@ -33,6 +36,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = b""
         elif self.path.endswith(".gif"):
             kind, body = "image/gif", GIF
+        elif self.path == "/login":
+            body = LOGIN
         elif self.path == "/zwei":
             body = b"<!doctype html><meta name=viewport content='width=device-width'><title>Zweite Seite</title><body style='background:#0b3d2e;color:#fff;font:22px system-ui;padding:30px'><h1>Zweite Seite</h1>"
         self.send_response(200)
