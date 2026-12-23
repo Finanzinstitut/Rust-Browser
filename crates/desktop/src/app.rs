@@ -676,8 +676,10 @@ impl App {
                 if a["on"].as_bool() == Some(true) {
                     let shown = !self.overlay;
                     #[cfg(windows)]
+                    let proxy = self.proxy.clone();
+                    #[cfg(windows)]
                     if let Some(v) = self.current().and_then(|t| t.view.as_ref()).filter(|_| shown) {
-                        if crate::win::snapshot(v, self.proxy.clone()).is_ok() {
+                        if crate::win::snapshot(v, proxy).is_ok() {
                             return Ok(Value::Null);
                         }
                     }

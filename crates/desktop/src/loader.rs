@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
-use windows::core::{s, HRESULT, HSTRING, PCSTR, PCWSTR, PWSTR};
+use windows::core::{HRESULT, HSTRING, PCSTR, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_FAIL, HMODULE};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
@@ -32,7 +32,7 @@ macro_rules! forward {
         #[no_mangle]
         #[allow(non_snake_case, clippy::missing_safety_doc)]
         pub unsafe extern "system" fn $name($($arg: $ty),*) -> HRESULT {
-            const NAME: PCSTR = s!(stringify!($name));
+            const NAME: PCSTR = PCSTR(concat!(stringify!($name), "\0").as_ptr());
             let Some(f) = module().and_then(|m| GetProcAddress(m, NAME)) else { return E_FAIL };
             let f: unsafe extern "system" fn($($ty),*) -> HRESULT = std::mem::transmute(f);
             f($($arg),*)

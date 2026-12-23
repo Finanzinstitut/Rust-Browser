@@ -35,12 +35,13 @@ pub fn message_box(text: &str) {
 
 /// Acryl-Hintergrund und runde Ecken von Windows 11. Liefert `false`, wenn das System das nicht kann.
 pub fn glass(window: &Window) -> bool {
+    let corners = DWMWCP_ROUND;
     unsafe {
         let _ = DwmSetWindowAttribute(
             HWND(window.hwnd() as _),
             DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&raw const DWMWCP_ROUND).cast(),
-            size_of_val(&DWMWCP_ROUND) as u32,
+            (&raw const corners).cast(),
+            size_of_val(&corners) as u32,
         );
     }
     window_vibrancy::apply_acrylic(window, Some((18, 15, 28, 160))).is_ok()
@@ -82,7 +83,7 @@ fn read_stream(stream: &IStream) -> Result<Vec<u8>> {
 /// Fotografiert die Seite; das Bild dient der Oberfläche als Hintergrund für echtes Milchglas.
 pub fn snapshot(view: &WebView, proxy: Proxy) -> Result<()> {
     unsafe {
-        let stream = SHCreateMemStream(None).ok_or_else(windows::core::Error::from_win32)?;
+        let stream = SHCreateMemStream(None).ok_or_else(windows::core::Error::from_thread)?;
         let target = stream.clone();
         let done = CapturePreviewCompletedHandler::create(Box::new(move |result| {
             let data = result.and_then(|_| read_stream(&stream)).ok();
