@@ -105,7 +105,8 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
         }
     }
 
-    fun restore() {
+    /** Mit [fresh] bleiben die Tabs erhalten, gezeigt wird aber eine leere Startseite. */
+    fun restore(fresh: Boolean = false) {
         val saved = Native.now("settings") as JSONObject
         for (k in saved.keys()) settings[k] = saved.get(k)
         blockedTotal = saved.optLong("blocked_total")
@@ -113,7 +114,8 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
         if (flag("restore", true)) {
             session?.optJSONArray("tabs")?.objects()?.forEach { tabs += Tab(nextId++, it.optString("url"), it.optString("title")) }
         }
-        if (tabs.isEmpty()) tabs += Tab(nextId++)
+        if (tabs.isEmpty() || fresh && tabs.none { it.url.isEmpty() }) tabs += Tab(nextId++)
+        if (fresh) return select(tabs.first { it.url.isEmpty() })
         select(tabs[(session?.optInt("active") ?: 0).coerceIn(tabs.indices)])
     }
 

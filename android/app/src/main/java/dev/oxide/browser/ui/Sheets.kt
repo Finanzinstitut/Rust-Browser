@@ -457,11 +457,11 @@ fun BoxScope.Question(browser: Browser) {
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(13.dp), verticalAlignment = Alignment.CenterVertically) {
                 Avatar(a.site, 44.dp, 15.dp)
-                Column { Text("${a.site} möchte", fontWeight = FontWeight.SemiBold); Text(a.what, color = p.dim) }
+                Column { Text(a.title, fontWeight = FontWeight.SemiBold); Text(a.what, color = p.dim) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassButton("Ablehnen", Modifier.weight(1f)) { answer(false) }
-                GlassButton("Erlauben", Modifier.weight(1f), primary = true) { answer(true) }
+                GlassButton(a.no, Modifier.weight(1f)) { answer(false) }
+                GlassButton(a.yes, Modifier.weight(1f), primary = true) { answer(true) }
             }
         }
     }

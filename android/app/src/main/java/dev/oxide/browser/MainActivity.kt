@@ -61,8 +61,8 @@ private const val LOCK_AFTER = 60_000L
 private const val SECRET = "Oxide"
 private val clipTimer = Handler(Looper.getMainLooper())
 
-/** Frage einer Webseite, die der Nutzer in der App beantwortet. */
-class Ask(val site: String, val what: String, val answer: (Boolean) -> Unit)
+/** Frage (meist einer Webseite), die der Nutzer in der App beantwortet. */
+class Ask(val site: String, val what: String, val title: String = "$site möchte", val yes: String = "Erlauben", val no: String = "Ablehnen", val answer: (Boolean) -> Unit)
 
 class MainActivity : ComponentActivity() {
     lateinit var browser: Browser
@@ -99,7 +99,10 @@ class MainActivity : ComponentActivity() {
             if (best != null) window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
         }
         browser = Browser(this, lifecycleScope)
-        browser.restore()
+        val crash = CrashLog.take(this)
+        // Nach einem Absturz nicht gleich wieder die Seite laden, die ihn vielleicht ausgelöst hat.
+        browser.restore(fresh = crash != null)
+        if (crash != null) offerReport(crash)
         if (state == null) handle(intent)
         setContent {
             OxideTheme(browser.settings["theme"]) {
@@ -288,6 +291,16 @@ class MainActivity : ComponentActivity() {
     // --- Verschiedenes -------------------------------------------------------------------------------
 
     fun share(url: String) = startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null))
+
+    private fun offerReport(report: String) {
+        ask = Ask("Oxide", "Der Bericht nennt nur technische Details, keine Seiten oder Eingaben. Er wird nirgendwohin gesendet.", "Oxide ist abgestürzt", "Bericht kopieren", "Verwerfen") { yes ->
+            ask = null
+            if (yes) {
+                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Absturzbericht", report))
+                browser.toast("Bericht kopiert")
+            }
+        }
+    }
 
     fun copySecret(text: String) {
         val clipboard = getSystemService(ClipboardManager::class.java)
