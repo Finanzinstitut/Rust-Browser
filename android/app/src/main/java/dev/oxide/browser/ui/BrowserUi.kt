@@ -202,7 +202,7 @@ fun OxideUi(browser: Browser) = BoxWithConstraints(Modifier.fillMaxSize().backgr
         }
     }
     // Ohne Weichzeichner (Android 10/11) muss der Schleier allein für Lesbarkeit sorgen.
-    val veil = if (Build.VERSION.SDK_INT >= 31 && !onPage) .38f else .8f
+    val veil = if (Build.VERSION.SDK_INT >= 31 && !onPage) .38f else .93f
     Box(Modifier.fillMaxSize().drawBehind { if (depth.value > 0f) drawRect(p.ink.copy(alpha = (veil * depth.value).coerceIn(0f, 1f))) })
 
     // „Zurück“ wischen: die Seite folgt dem Finger; am Anfang des Verlaufs übernimmt Android selbst
