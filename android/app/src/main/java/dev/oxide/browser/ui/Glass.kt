@@ -19,12 +19,14 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -103,9 +105,6 @@ private class Frost(private val radius: Float, private val depth: Float, blur: F
     }
 }
 
-/** NUR ZUM MESSEN, kommt wieder raus: Bits schalten Effekte ab. */
-object Probe { var off = 0; fun has(bit: Int) = off and bit != 0 }
-
 /** Echtes Milchglas über dem mitgeschnittenen Hintergrund, mit Lichtkante. */
 fun Modifier.glass(backdrop: Backdrop, radius: Dp): Modifier = composed {
     val palette = LocalPalette.current
@@ -119,10 +118,10 @@ fun Modifier.glass(backdrop: Backdrop, radius: Dp): Modifier = composed {
     this
         .onGloballyPositioned { at = it }
         // Der weiche Schatten löst helles Glas von hellen Seiten.
-        .shadow(if (Probe.has(4)) 0.dp else 12.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = .5f), spotColor = Color.Black.copy(alpha = .5f))
+        .shadow(12.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = .5f), spotColor = Color.Black.copy(alpha = .5f))
         .clip(shape)
         .drawWithContent {
-            if (Build.VERSION.SDK_INT >= 31 && frost != null && size.minDimension > 1 && !Probe.has(8)) {
+            if (Build.VERSION.SDK_INT >= 31 && frost != null && size.minDimension > 1) {
                 frost.applyTo(layer, size)
                 layer.record(IntSize(size.width.toInt(), size.height.toInt())) {
                     drawRect(palette.ink)
@@ -155,44 +154,31 @@ fun Modifier.pane(radius: Dp): Modifier = composed {
     clip(shape).background(p.fill).border(1.dp, p.line.copy(alpha = .12f), shape)
 }
 
-/**
- * Zieht die oberste Pixelzeile der Seite nach oben. An der Kante exakt, darüber zunehmend verstreut
- * abgetastet: Farben und Verläufe laufen nahtlos weiter, Text löst sich auf statt lesbar zu bleiben.
- */
-private const val EXTEND = """
-uniform shader content;
-uniform float2 size;
-half4 main(float2 p) {
-    float t = 1. - p.y / size.y;
-    half4 sum = half4(0.);
-    float total = 0.;
-    for (int i = -12; i <= 12; i++) {
-        float x = float(i) / 12.;
-        float w = exp(-x * x * 2.5);
-        float2 s = float2(p.x + x * t * size.y * .6, .5 + t * size.y * .15 * fract(float(i + 12) * .618));
-        sum += content.eval(float2(clamp(s.x, .5, size.x - .5), s.y)) * half(w);
-        total += w;
-    }
-    return sum / half(total);
-}
-"""
+/** Höhe des Streifens am oberen Seitenrand, der nach oben gestreckt wird. */
+private const val STRIP = 2
 
-/** Lässt die Seite unter die Statusleiste „weiterfließen“, sodass kein Balken entsteht. */
+/**
+ * Lässt die Seite unter die Statusleiste „weiterfließen“, sodass kein Balken entsteht: Ihr oberster
+ * Streifen wird gestreckt und waagerecht weichgezeichnet. Bewusst ohne eigenen Shader, denn das hier
+ * wird beim Scrollen in jedem Bild gezeichnet.
+ */
 fun Modifier.flowUnderStatusBar(backdrop: Backdrop, inset: Float, fallback: Color): Modifier = composed {
-    if (Build.VERSION.SDK_INT < 33 || inset <= 0 || Probe.has(1)) return@composed background(fallback)
+    if (Build.VERSION.SDK_INT < 31 || inset <= 0) return@composed background(fallback)
+    val strip = rememberGraphicsLayer()
     val layer = rememberGraphicsLayer()
-    val shader = remember { RuntimeShader(EXTEND) }
-    val width = remember(inset) { floatArrayOf(0f) }
+    remember(inset) {
+        strip.compositingStrategy = CompositingStrategy.Offscreen
+        layer.renderEffect = RenderEffect.createBlurEffect(inset * .2f, 1f, Shader.TileMode.CLAMP).asComposeRenderEffect()
+    }
     drawWithContent {
         drawRect(fallback)
-        if (width[0] != size.width) {
-            width[0] = size.width
-            shader.setFloatUniform("size", size.width, inset)
-            layer.renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
-        }
-        layer.record(IntSize(size.width.toInt(), inset.toInt())) {
+        val width = size.width.toInt()
+        strip.record(IntSize(width, STRIP)) {
             drawRect(fallback)
             drawLayer(backdrop.layer)
+        }
+        layer.record(IntSize(width, inset.toInt())) {
+            withTransform({ scale(1f, inset / STRIP, Offset.Zero) }) { drawLayer(strip) }
         }
         drawLayer(layer)
         drawContent()

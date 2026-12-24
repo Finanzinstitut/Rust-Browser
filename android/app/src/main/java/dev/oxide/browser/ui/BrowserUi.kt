@@ -308,7 +308,7 @@ private fun PageArea(browser: Browser, tab: Tab, keyboard: Int) {
                     (page.parent as? ViewGroup)?.removeView(page)
                     // Glas und Statuszeile zeichnen die Seite mehrfach; ohne dies rastert WebView nur den
                     // zuletzt gezeichneten Ausschnitt und der Rest bleibt beim Scrollen leer.
-                    page.settings.offscreenPreRaster = !Probe.has(2)
+                    page.settings.offscreenPreRaster = true
                     page
                 },
                 Modifier.fillMaxSize().padding(top = with(density) { top.toDp() }, bottom = with(density) { keyboard.toDp() }).capture(web),
