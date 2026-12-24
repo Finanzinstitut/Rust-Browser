@@ -23,6 +23,7 @@ jobs:
         with: { path: "target\n~/.cargo/registry", key: "windows-${{ hashFiles('Cargo.lock') }}" }
       - run: cargo build --release -p oxide-desktop
       - name: Suchen
+        timeout-minutes: 12
         shell: pwsh
         run: ./tests/device/windows.ps1 target/release/oxide.exe shots | Tee-Object shots.txt
       - uses: actions/upload-artifact@v4
@@ -53,6 +54,7 @@ jobs:
           echo no | $sdk/avdmanager create avd -n px -k "system-images;android-36;google_apis;x86_64" -d pixel_7
       - run: gradle -p android assembleRelease -Pabis=arm64-v8a,x86_64
       - name: Suchen
+        timeout-minutes: 12
         run: |
           export PATH=$PATH:$ANDROID_HOME/platform-tools
           $ANDROID_HOME/emulator/emulator -avd px -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
@@ -62,8 +64,10 @@ jobs:
           bash tests/device/search.sh $apk suche-vulkan "" skiavk 2>&1 | tee suche.txt
           bash tests/device/search.sh $apk suche-arm arm64-v8a 2>&1 | tee -a suche.txt
       - uses: actions/upload-artifact@v4
+        if: always()
         with: { name: suche, path: "suche*" }
       - name: Oberfläche bedienen
+        timeout-minutes: 12
         run: |
           export PATH=$PATH:$ANDROID_HOME/platform-tools
           bash tests/device/android.sh android/app/build/outputs/apk/release/app-release.apk shots | tee shots.txt

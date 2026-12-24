@@ -9,7 +9,7 @@ adb uninstall $app >/dev/null 2>&1
 adb install ${abi:+--abi $abi} "$apk" || exit 1
 [ -n "$gpu" ] && { adb root >/dev/null; sleep 3; adb wait-for-device; adb shell setprop debug.hwui.renderer $gpu; }
 echo "=== $out ==="; adb logcat -c; adb logcat -b crash -c
-alive() { local p; p=$(adb shell pidof $app); if [ "$p" = "$pid" ]; then echo "ok: $1"; else echo "FEHLER: Absturz bei: $1"; adb shell am start -W -n $app/.MainActivity >/dev/null; sleep 5; pid=$(adb shell pidof $app); fi; }
+alive() { local p; adb get-state >/dev/null 2>&1 || { echo "FEHLER: Gerät weg (Grafiktreiber abgestürzt?) bei: $1"; exit 1; }; p=$(adb shell pidof $app); if [ -n "$p" ] && [ "$p" = "$pid" ]; then echo "ok: $1"; else echo "FEHLER: Absturz bei: $1"; adb shell am start -W -n $app/.MainActivity >/dev/null; sleep 5; pid=$(adb shell pidof $app); fi; }
 adb shell am start -W -n $app/.MainActivity >/dev/null; sleep 8; pid=$(adb shell pidof $app); shot start
 adb shell dumpsys package $app | grep -m1 primaryCpuAbi; adb shell dumpsys gfxinfo $app | grep -m1 Pipeline
 search() { # Text, Art des Abschickens
