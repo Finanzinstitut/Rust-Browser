@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lauf: [vulkan-1, vulkan-2, vulkan-3, vulkan-4, vulkan-5, vulkan-6, arm, bedienen]
+        lauf: [vulkan-1, vulkan-2, vulkan-3, vulkan-4, vulkan-5, vulkan-6, arm, bedienen, gegenprobe-1, gegenprobe-2, gegenprobe-3, gegenprobe-4]
     env:
       ANDROID_AVD_HOME: /home/runner/avd
     steps:
@@ -83,6 +83,7 @@ jobs:
         run: |
           case ${{ matrix.lauf }} in
             vulkan-*) bash tests/device/search.sh app-release.apk ergebnis/suche "" skiavk 2>&1 | tee ergebnis/suche.txt ;;
+            gegenprobe-*) bash tests/device/control.sh ergebnis/suche 2>&1 | tee ergebnis/suche.txt ;;
             arm) bash tests/device/search.sh app-release.apk ergebnis/suche arm64-v8a 2>&1 | tee ergebnis/suche.txt ;;
             bedienen) bash tests/device/android.sh app-release.apk ergebnis/shots | tee ergebnis/shots.txt
               cd ergebnis/shots && bash ../../tests/device/perf.sh | tee ../perf.txt ;;
