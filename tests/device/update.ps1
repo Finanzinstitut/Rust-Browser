@@ -5,6 +5,11 @@ $ErrorActionPreference = 'Continue'; $script:bad = 0
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 New-Item -ItemType Directory -Force $Out | Out-Null; $Out = (Resolve-Path $Out).Path
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
+# Oxide gibt eigene Startoptionen vor; dann zählt nur die Richtlinie.
+foreach ($hive in 'HKCU', 'HKLM') {
+    $key = "${hive}:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+    New-Item -Force $key | Out-Null; New-ItemProperty -Force $key -Name '*' -Value $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS | Out-Null
+}
 $server = Start-Process python -ArgumentList "$PSScriptRoot\server.py", '8098' -WorkingDirectory $Out -PassThru -NoNewWindow
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type 'using System;using System.Runtime.InteropServices;public class M{[DllImport("user32.dll")]public static extern bool SetCursorPos(int x,int y);[DllImport("user32.dll")]public static extern void mouse_event(int f,int x,int y,int d,int e);[DllImport("user32.dll")]public static extern bool SetProcessDPIAware();}'
@@ -18,7 +23,11 @@ function Screen($name) {
 }
 $login = 'http://localtest.me:8098/login'
 $app = Start-Process (Resolve-Path $Old).Path -PassThru
+Start-Sleep 6
+Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -notlike '*--type=*' } | ForEach-Object { 'WebView2: ' + $_.CommandLine }
+try { (Invoke-WebRequest -TimeoutSec 5 http://127.0.0.1:9333/json).Content } catch { "Kein Zugang: $_" }
 Ui "await new Promise(r=>setTimeout(r,2500)); await send('vault_create',{password:'Regenbogen-47-Kiesel'}); await send('vault_store',{url:'$login',username:'lena',password:'geheim-1'}); await send('bookmark_toggle',{url:'$login',title:'Merken'}); await host('go',{url:'$login'}); return 'angelegt'"
+if ($LASTEXITCODE) { 'Keine Verbindung zur Webview'; Stop-Process -Id $server.Id; exit 1 }
 Page "document.cookie='sitzung=bleibt;max-age=999999;path=/'; localStorage.x='auch'; return document.cookie"
 Start-Sleep 3
 
