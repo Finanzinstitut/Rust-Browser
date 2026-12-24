@@ -72,7 +72,8 @@ const avatar = (url, cls = 'av') => {
 const toast = text => {
     const t = h('div', { class: 'toast' }, text);
     $('#toasts').append(t);
-    setTimeout(() => { t.classList.add('leave'); setTimeout(() => t.remove(), 350); }, 2800);
+    floats();
+    setTimeout(() => { t.classList.add('leave'); setTimeout(() => { t.remove(); floats(); }, 350); }, 2800);
 };
 const attempt = fn => async (...a) => { try { return await fn(...a); } catch (e) { toast(say(e)); } };
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
@@ -205,7 +206,7 @@ function render() {
     dock();
 }
 
-// ---------- Infoleiste (Passwort speichern, Suche) ----------
+// ---------- Infoleiste (Suche auf der Seite) ----------
 let barKind = null;
 function infobar(kind, ...kids) {
     barKind = kind;
@@ -217,32 +218,87 @@ function infobar(kind, ...kids) {
 }
 const closeBar = () => infobar(null);
 
-async function offerSave(login) {
-    const kind = await send('vault_should_save', login);
+// ---------- Karte über der Seite (Anmelden, Passwort speichern) ----------
+/** Tab → sein Login-Formular: { url, closed, filled } */
+const forms = new Map();
+let card = null; // { kind, tab, url }
+let covered = false; // Eine Ebene verdeckt die Seite; dann braucht nichts zu schweben.
+/** Meldet dem Host, welche Flächen über der Seite stehen bleiben sollen. */
+function floats() {
+    $('#card').classList.toggle('show', !!card && !covered);
+    const rects = [...document.querySelectorAll('#card.show, .toast')].map(e => {
+        const box = e.id === 'card' ? { x: 0, y: 0 } : { x: $('#toasts').offsetLeft, y: $('#toasts').offsetTop };
+        return [box.x + e.offsetLeft, box.y + e.offsetTop, e.offsetWidth, e.offsetHeight];
+    });
+    host('float', { rects });
+}
+new ResizeObserver(floats).observe($('#card'));
+new ResizeObserver(floats).observe($('#toasts'));
+addEventListener('resize', floats);
+function showCard(next, title, ...kids) {
+    card = next;
+    $('#card').replaceChildren(h('div', { class: 'top' }, icon('key'), h('div', {}, title), ib('x', 'Schließen', () => {
+        const f = forms.get(card?.tab);
+        if (f) f.closed = true;
+        closeCard();
+    })), ...kids.flat().filter(Boolean));
+    floats();
+}
+function closeCard() {
+    card = null;
+    floats();
+}
+const login = (name, sub, onclick) => h('button', { class: 'row', onclick }, avatar(name || '?'), h('div', { class: 'tx' }, h('div', {}, name || '(ohne Name)'), h('small', {}, sub)));
+
+async function offerSave(data) {
+    const kind = await send('vault_should_save', data);
     if (!kind) return;
     const save = async () => {
         if (!(await ensureVault())) return;
-        const still = await send('vault_should_save', login);
-        if (still) await send('vault_store', login);
+        if (await send('vault_should_save', data)) await send('vault_store', data);
+        closeCard();
         toast('Im Tresor gespeichert');
-        closeBar();
     };
-    infobar('save', icon('key'), h('div', { class: 'grow' }, kind === 'update' ? 'Passwort aktualisieren für ' : 'Passwort speichern für ',
-        h('b', {}, login.username || hostOf(login.url)), ' auf ', h('b', {}, hostOf(login.url)), '?'),
-    h('button', { class: 'btn', onclick: closeBar }, 'Nicht jetzt'), h('button', { class: 'btn pri', onclick: attempt(save) }, 'Speichern'));
+    const site = hostOf(data.url);
+    showCard({ kind: 'save', tab: state.active, url: data.url }, kind === 'update' ? 'Passwort aktualisieren?' : 'Passwort speichern?',
+        h('div', { class: 'row' }, avatar(data.url), h('div', { class: 'tx' }, h('div', {}, data.username || '(ohne Name)'), h('small', {}, site + ' · ••••••••'))),
+        h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: closeCard }, 'Nicht jetzt'), h('button', { class: 'btn pri', onclick: attempt(save) }, 'Speichern')));
 }
-async function offerFill(url) {
-    if (barKind === 'save' || view) return;
+let asked = 0;
+/** Bietet für das Formular im aktiven Tab passende Logins an. Liefert, ob es etwas anzubieten gab. */
+async function offerFill(force) {
+    const tab = state.active, f = forms.get(tab), run = ++asked;
+    if (!f) { $('#key').classList.remove('hit'); return false; }
     const st = await send('vault_state');
-    if (!st.exists) return;
-    const open = () => infobar('fill', icon('key'), h('div', { class: 'grow' }, 'Tresor entsperren, um dich bei ', h('b', {}, hostOf(url)), ' anzumelden'),
-        h('button', { class: 'btn', onclick: closeBar }, 'Schließen'), h('button', { class: 'btn pri', onclick: async () => { if (await ensureVault()) { closeOverlay(); offerFill(url); } } }, 'Entsperren'));
-    if (!st.unlocked) return open();
-    const logins = await send('vault_matches', { url });
-    if (!logins.length || hostOf(current().url || '') !== hostOf(url)) return;
-    infobar('fill', icon('key'), h('div', { class: 'grow' }, 'Anmelden als'),
-        ...logins.slice(0, 3).map(l => h('button', { class: 'btn', onclick: attempt(async () => { await host('fill', { id: l.id }); closeBar(); }) }, l.username || '(ohne Name)')),
-        ib('x', 'Schließen', closeBar));
+    const logins = st.unlocked ? await send('vault_matches', { url: f.url }) : [];
+    if (run !== asked || state.active !== tab || forms.get(tab) !== f) return false;
+    const any = st.exists && (!st.unlocked || logins.length > 0);
+    $('#key').classList.toggle('hit', any);
+    if (!any) { if (card?.kind === 'fill') closeCard(); return false; }
+    // Ein noch offenes „Speichern?“ für dieselbe Seite hat Vorrang.
+    if (!force && (f.closed || (card?.kind === 'save' && hostOf(card.url) === hostOf(f.url)))) return true;
+    const me = { kind: 'fill', tab, url: f.url }, title = 'Anmelden bei ' + hostOf(f.url);
+    if (!st.unlocked) {
+        const [box, pw] = pwField('Master-Passwort');
+        const msg = h('p', { class: 'err' });
+        const unlock = async () => {
+            try { await send('vault_unlock', { password: pw.value }); offerFill(true); } catch (e) { msg.textContent = say(e); floats(); }
+        };
+        pw.addEventListener('keydown', e => { if (e.key === 'Enter') unlock(); });
+        showCard(me, title, h('p', {}, 'Dein Tresor ist gesperrt.'), box, msg, h('div', { class: 'acts' }, h('button', { class: 'btn pri', onclick: unlock }, 'Entsperren')));
+        return true;
+    }
+    showCard(me, title, logins.slice(0, 6).map(l => login(l.username, hostOf(l.url) + ' · ••••••••', async () => {
+        try {
+            await host('fill', { id: l.id });
+            f.closed = f.filled = true;
+            closeCard();
+            host('focus_page');
+        } catch (e) {
+            if (e.message === 'vault_locked') offerFill(true); else toast(say(e));
+        }
+    })), h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => { closeCard(); openView('vault'); } }, 'Alle Passwörter')));
+    return true;
 }
 function findBar() {
     const input = h('input', { placeholder: 'Auf der Seite suchen', onkeydown: e => {
@@ -282,7 +338,10 @@ function closeOverlay() {
         if (view) return;
         $('#sheet').replaceChildren();
         $('#snap').classList.remove('show');
+        covered = false;
         host('overlay', { on: false });
+        floats();
+        offerFill();
         if (isStart()) startPage();
     }, isStart() ? 0 : 170);
 }
@@ -676,7 +735,7 @@ const actions = {
     history: () => toggleView('history'), bookmarks: () => toggleView('bookmarks'), downloads: () => toggleView('downloads'), vault: () => toggleView('vault'),
     reload: () => host('reload'), back: () => host('back'), forward: () => host('forward'), print: () => host('print'), fullscreen: () => host('fullscreen'),
     zoom_in: () => host('zoom', { step: 1 }), zoom_out: () => host('zoom', { step: -1 }), zoom_reset: () => host('zoom', { step: 0 }),
-    escape: () => { if (view) closeOverlay(); else if (barKind) closeBar(); else if (current().loading) host('stop'); },
+    escape: () => { if (view) closeOverlay(); else if (card) closeCard(); else if (barKind) closeBar(); else if (current().loading) host('stop'); },
 };
 const cycle = d => {
     const i = state.tabs.findIndex(t => t.id === state.active);
@@ -710,7 +769,10 @@ $('#urltext').onclick = () => openView('palette');
 $('#star').onclick = toggleStar;
 $('#shield').onclick = () => toggleView('shield');
 $('#dl').onclick = actions.downloads;
-$('#key').onclick = actions.vault;
+$('#key').onclick = async () => {
+    if (card?.kind === 'fill') return closeCard();
+    if (view || !(await offerFill(true))) actions.vault();
+};
 $('#menu').onclick = () => toggleView('settings');
 document.querySelectorAll('[data-host]').forEach(b => { b.onclick = () => host(b.dataset.host); });
 
@@ -737,18 +799,23 @@ function applyTheme() {
     const t = settings.theme ?? 'dark';
     const on = t === 'light' || (t === 'auto' && light.matches);
     document.documentElement.classList.toggle('light', on);
-    host('theme', { light: on });
 }
 light.onchange = applyTheme;
 let first = true;
 window.__event = async (type, data) => {
     if (type === 'state') {
-        const switched = data.active !== state.active || (data.tabs.find(t => t.id === data.active)?.url !== current().url);
+        const other = data.active !== state.active;
+        const switched = other || (data.tabs.find(t => t.id === data.active)?.url !== current().url);
         state = data;
         if (switched && barKind) closeBar();
         if (switched && view && !first) closeOverlay();
         render();
         first = false;
+        for (const id of forms.keys()) if (!data.tabs.some(t => t.id === id)) forms.delete(id);
+        if (other) {
+            if (card?.kind === 'fill') closeCard();
+            offerFill();
+        }
     } else if (type === 'snapshot') {
         const img = $('#snap');
         if (data) {
@@ -756,9 +823,22 @@ window.__event = async (type, data) => {
             await img.decode().catch(() => {});
             img.classList.add('show');
         }
+        covered = true;
+        floats();
         host('overlay_ready');
     } else if (type === 'key') actions[data]?.();
-    else if (type === 'login_form') offerFill(data.url);
+    else if (type === 'document') {
+        // Neues Dokument: Das Formular von eben gibt es nicht mehr. „Speichern?“ bleibt dagegen stehen.
+        forms.delete(data.tab);
+        if (card?.kind === 'fill' && card.tab === data.tab) closeCard();
+        if (data.tab === state.active) $('#key').classList.remove('hit');
+    } else if (type === 'login_form') {
+        const f = forms.get(data.tab);
+        if (!f) forms.set(data.tab, { url: data.url });
+        else if (!data.field) Object.assign(f, { url: data.url, closed: false });
+        else if (!f.filled) f.closed = false;
+        if (data.tab === state.active && !view && !(data.field && card)) offerFill();
+    }
     else if (type === 'login_submit') offerSave(data);
     else if (type === 'toast') toast(data);
     else if (type === 'downloads' && view === 'downloads') openView('downloads');
@@ -766,8 +846,7 @@ window.__event = async (type, data) => {
 (async () => {
     settings = await send('settings');
     applyTheme();
-    const glass = await host('ready');
-    document.body.classList.toggle('solid', !glass);
+    await host('ready');
     setTimeout(() => send('filters_update', { max_age_hours: 24 }).catch(() => {}), 8000);
     // Tresor nach fünf Minuten ohne Eingabe sperren.
     let idle;

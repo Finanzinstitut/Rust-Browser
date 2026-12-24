@@ -1,0 +1,54 @@
+# Öffnet eine neue Oxide.exe über einer laufenden alten und prüft, dass alle Daten bleiben und die Anmelde-Karte
+# zuverlässig über der Seite steht. Nur für Wegwerf-Rechner: benutzt den echten Datenordner.
+param([string]$Old, [string]$New, [string]$Out)
+$ErrorActionPreference = 'Continue'; $script:bad = 0
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+New-Item -ItemType Directory -Force $Out | Out-Null; $Out = (Resolve-Path $Out).Path
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
+$server = Start-Process python -ArgumentList "$PSScriptRoot\server.py", '8098' -WorkingDirectory $Out -PassThru -NoNewWindow
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type 'using System;using System.Runtime.InteropServices;public class M{[DllImport("user32.dll")]public static extern bool SetCursorPos(int x,int y);[DllImport("user32.dll")]public static extern void mouse_event(int f,int x,int y,int d,int e);[DllImport("user32.dll")]public static extern bool SetProcessDPIAware();}'
+[M]::SetProcessDPIAware() | Out-Null
+function Ui($code) { node "$PSScriptRoot\cdp.mjs" ui $code }
+function Page($code) { node "$PSScriptRoot\cdp.mjs" localtest.me $code }
+function Check($name, $ok, $info) { "{0} {1} {2}" -f $(if ($ok) { 'OK    ' } else { $script:bad++; 'FEHLER' }), $name, $info }
+function Screen($name) {
+    $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $img = New-Object Drawing.Bitmap $b.Width, $b.Height
+    [Drawing.Graphics]::FromImage($img).CopyFromScreen(0, 0, 0, 0, $img.Size); $img.Save((Join-Path $Out "$name.png")); $img
+}
+$login = 'http://localtest.me:8098/login'
+$app = Start-Process (Resolve-Path $Old).Path -PassThru
+Ui "await new Promise(r=>setTimeout(r,2500)); await send('vault_create',{password:'Regenbogen-47-Kiesel'}); await send('vault_store',{url:'$login',username:'lena',password:'geheim-1'}); await send('bookmark_toggle',{url:'$login',title:'Merken'}); await host('go',{url:'$login'}); return 'angelegt'"
+Page "document.cookie='sitzung=bleibt;max-age=999999;path=/'; localStorage.x='auch'; return document.cookie"
+Start-Sleep 3
+
+$setup = Start-Process (Resolve-Path $New).Path -ArgumentList '--install' -PassThru
+$setup.WaitForExit(40000) | Out-Null; Start-Sleep 6; $app.Refresh()
+$dir = "$env:LOCALAPPDATA\Programs\Oxide"
+$running = @(Get-Process | Where-Object { $_.Path -eq "$dir\Oxide.exe" })
+Check 'alte Version beendet' $app.HasExited
+Check 'neue Version laeuft' ($running.Count -eq 1) (Get-Content "$dir\version.txt")
+Check 'Datei ersetzt' ((Get-FileHash "$dir\Oxide.exe").Hash -eq (Get-FileHash $New).Hash)
+Check 'Startmenue' (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Oxide.lnk")
+$tab = Ui "return current().url"; Check 'Tab noch da' ($tab -eq $login) $tab
+$c = Page "return document.cookie+' '+localStorage.x"; Check 'Anmeldung noch da' ($c -eq 'sitzung=bleibt auch') $c
+$v = Ui "await send('vault_unlock',{password:'Regenbogen-47-Kiesel'}); return (await send('vault_matches',{url:'$login'})).map(l=>l.username).join()+' '+(await send('bookmarked',{url:'$login'}))"
+Check 'Passwort und Lesezeichen noch da' ($v -eq 'lena true') $v
+
+$n = Ui "let n=0; for(let i=0;i<12;i++){ await host('go',{url:'http://localtest.me:8098/zwei'}); await new Promise(r=>setTimeout(r,350)); await host('go',{url:'$login'}); await new Promise(r=>setTimeout(r,1100)); n+=card?.kind==='fill'&&document.querySelector('#card').classList.contains('show') } return n"
+Check 'Karte bei jedem Laden' ($n -eq '12') "$n von 12"
+$p = (Ui "const r=document.querySelector('#card').getBoundingClientRect(), w=document.querySelector('#card .row').getBoundingClientRect(), k=devicePixelRatio; return [screenX*k+(r.x+7)*k, screenY*k+(r.y+r.height/2)*k, screenX*k+(w.x+w.width/2)*k, screenY*k+(w.y+w.height/2)*k].map(Math.round).join()").Split(',')
+$px = (Screen 'karte').GetPixel([int]$p[0], [int]$p[1])
+Check 'Karte steht sichtbar ueber der Seite' ($px.R -eq 27 -and $px.G -eq 23 -and $px.B -eq 40) $px
+[M]::SetCursorPos([int]$p[2], [int]$p[3]) | Out-Null; Start-Sleep -Milliseconds 300; [M]::mouse_event(2, 0, 0, 0, 0); [M]::mouse_event(4, 0, 0, 0, 0); Start-Sleep 2
+$r = Get-Content -Encoding utf8 (Join-Path $Out 'results.txt') | Select-Object -Last 1
+Check 'Klick auf die Karte fuellt aus' ($r -like '*lena*geheim-1*') $r
+Page "const f=document.forms[0]; f.user.value='neu'; f.querySelector('[type=password]').value='geheim-2'; f.action='/zwei'; f.requestSubmit(); return 'abgeschickt'"
+Start-Sleep 3
+$s = Ui "return current().url.split('?')[0]+' '+document.querySelector('#card.show .top div')?.textContent"
+Check 'Speichern-Frage ueberlebt die Weiterleitung' ($s -like '*/zwei Passwort speichern*') $s
+(Screen 'speichern').Dispose()
+Ui "document.querySelector('#card .pri').click(); return 1" | Out-Null; Start-Sleep 1; (Screen 'hinweis').Dispose()
+$v = Ui "return (await send('vault_matches',{url:'$login'})).map(l=>l.username).sort().join()"; Check 'Gespeichert' ($v -eq 'lena,neu') $v
+$running | ForEach-Object { $_.CloseMainWindow() | Out-Null }; Start-Sleep 2; Stop-Process -Id $server.Id
+"$script:bad Fehler"; exit $script:bad

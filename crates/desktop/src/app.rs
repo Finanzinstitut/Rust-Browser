@@ -10,12 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event_loop::{EventLoop, EventLoopProxy};
-use tao::window::{Fullscreen, ResizeDirection, Theme, Window, WindowBuilder};
+use tao::window::{Fullscreen, ResizeDirection, Window, WindowBuilder};
 use wry::http::{Request, Response};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 const START: &str = if cfg!(windows) { "http://oxide.localhost/" } else { "oxide://localhost/" };
 const FRAME: f64 = 6.0;
+/// Hinter der Oberfläche; deckend, damit keine Reste anderer Fenster durchscheinen.
+const BACK: (u8, u8, u8, u8) = (18, 15, 28, 255);
 
 pub enum Event {
     /// Nachricht der eigenen Oberfläche (privilegiert).
@@ -75,8 +77,9 @@ pub struct App {
     next_id: u32,
     top: f64,
     overlay: bool,
+    /// Flächen der Oberfläche, die über der Seite schweben (x, y, Breite, Höhe).
+    floats: Vec<[f64; 4]>,
     fullscreen: bool,
-    glass: bool,
     ready: bool,
     dirty: bool,
     sent: Instant,
@@ -130,7 +133,7 @@ impl App {
         let mut builder = WindowBuilder::new()
             .with_title("Oxide")
             .with_decorations(false)
-            .with_transparent(cfg!(windows))
+            .with_background_color(BACK)
             .with_inner_size(LogicalSize::new(w, h))
             .with_position(LogicalPosition::new((screen.width - w) / 2.0, ((screen.height - 48.0 - h) / 2.0).max(0.0)))
             .with_min_inner_size(LogicalSize::new(640.0, 420.0))
@@ -143,16 +146,14 @@ impl App {
         builder = builder.with_visible(true);
         let window = builder.build(event_loop).map_err(err)?;
         #[cfg(windows)]
-        let glass = crate::win::glass(&window);
-        #[cfg(not(windows))]
-        let glass = false;
+        crate::win::round_window(&window);
 
         let mut context = WebContext::new(Some(dir.join("web")));
         let ipc = proxy.clone();
         let ui = WebViewBuilder::new_with_web_context(&mut context)
             .with_custom_protocol("oxide".into(), |_, r| ui_asset(r))
             .with_url("oxide://localhost/")
-            .with_transparent(true)
+            .with_background_color(BACK)
             .with_devtools(cfg!(debug_assertions))
             .with_navigation_handler(|url| url.starts_with(START) || url.starts_with("oxide://localhost"))
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
@@ -176,8 +177,8 @@ impl App {
             next_id: 1,
             top: 92.0,
             overlay: false,
+            floats: Vec::new(),
             fullscreen: false,
-            glass,
             ready: false,
             dirty: true,
             sent: Instant::now(),
@@ -279,17 +280,26 @@ impl App {
             size: LogicalSize::new((size.width - 2.0 * frame).max(1.0), (size.height - self.top - frame).max(1.0)).into(),
         };
         let bounds = if self.fullscreen { full } else { page };
+        #[cfg(windows)]
+        let radius = if self.fullscreen || frame == 0.0 { 0 } else { (12.0 * self.window.scale_factor()) as i32 };
+        #[cfg(windows)]
+        let mut covered = false;
         for t in &self.tabs {
             if let Some(v) = &t.view {
                 let shown = t.id == self.active && !self.overlay && !t.url.is_empty();
                 if shown {
                     let _ = v.set_bounds(bounds);
                     #[cfg(windows)]
-                    crate::win::round(v, if self.fullscreen || frame == 0.0 { 0 } else { (12.0 * self.window.scale_factor()) as i32 });
+                    {
+                        crate::win::round(v, radius);
+                        covered = !self.fullscreen;
+                    }
                 }
                 let _ = v.set_visible(shown);
             }
         }
+        #[cfg(windows)]
+        crate::win::float(&self.ui, bounds, radius, if covered { &self.floats } else { &[] }, self.window.scale_factor());
         self.dirty = true;
     }
 
@@ -506,6 +516,7 @@ impl App {
                     t.loading = on;
                     if on {
                         t.blocked = 0;
+                        self.emit("document", json!({"tab": id}));
                     }
                 }
             }
@@ -586,7 +597,8 @@ impl App {
                     let _ = v.evaluate_script(&format!("window[{}]?.({})", json!(callback), json!(css)));
                 }
             }
-            Some("login") if id == self.active => self.emit("login_form", json!({"url": source})),
+            Some("login") => self.emit("login_form", json!({"tab": id, "url": source})),
+            Some("field") if id == self.active => self.emit("login_form", json!({"tab": id, "url": source, "field": true})),
             Some("submit") if id == self.active => {
                 self.emit("login_submit", json!({"url": source, "username": m["u"], "password": m["p"]}));
             }
@@ -645,7 +657,7 @@ impl App {
             "ready" => {
                 self.ready = true;
                 self.select(self.active);
-                return Ok(json!(self.glass));
+                return Ok(Value::Null);
             }
             "about" => return Ok(json!({"version": env!("CARGO_PKG_VERSION"), "blocked_total": self.blocked_total})),
             "tab_new" => {
@@ -677,6 +689,10 @@ impl App {
                 self.top = a["top"].as_f64().unwrap_or(92.0);
                 self.relayout();
             }
+            "float" => {
+                self.floats = serde_json::from_value(a["rects"].clone()).map_err(err)?;
+                self.relayout();
+            }
             "overlay" => {
                 if a["on"].as_bool() == Some(true) {
                     let shown = !self.overlay;
@@ -702,8 +718,6 @@ impl App {
                 self.relayout();
                 let _ = self.ui.focus();
             }
-            // Hell oder dunkel für den Acryl-Hintergrund von Windows.
-            "theme" => self.window.set_theme(Some(if a["light"].as_bool() == Some(true) { Theme::Light } else { Theme::Dark })),
             "focus_ui" => self.ui.focus().map_err(err)?,
             "focus_page" => self.focus_page(),
             "win_min" => self.window.set_minimized(true),

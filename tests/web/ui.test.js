@@ -113,14 +113,29 @@ const mock = () => {
 
     // Login speichern, während der Tresor gesperrt ist: erst entsperren, dann speichern.
     await page.evaluate(() => window.__event('login_submit', { url: 'https://www.heise.de/', username: 'neu', password: 'geheim' }));
-    await page.waitForSelector('#infobar.open');
+    await page.waitForSelector('#card.show');
+    // Die Weiterleitung nach dem Anmelden darf die Frage nicht schließen.
+    await page.evaluate(() => { window.__event('document', { tab: window.st.active }); window.__event('state', { ...window.st, tabs: window.st.tabs.map(t => ({ ...t, url: 'https://www.heise.de/danach' })) }); });
+    await page.waitForTimeout(100);
     await shot('8-speichern');
-    await page.click('#infobar .pri');
+    await page.click('#card .pri');
     await page.waitForSelector('text=Tresor entsperren');
     await input.fill('langes passwort');
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => window.db.logins.some(l => l.username === 'neu'));
-    await page.waitForFunction(() => !document.querySelector('#infobar.open') && !document.querySelector('.panel'));
+    await page.waitForFunction(() => !document.querySelector('#card.show') && !document.querySelector('.panel'));
+
+    // Das Formular meldet sich, bevor die neue Adresse in der Leiste ankommt: Die Karte bleibt trotzdem.
+    await page.evaluate(() => {
+        const tab = window.st.active, url = 'https://www.heise.de/login';
+        window.__event('document', { tab });
+        window.__event('login_form', { tab, url });
+        window.__event('state', { ...window.st, tabs: window.st.tabs.map(t => ({ ...t, url })) });
+    });
+    await page.waitForTimeout(300);
+    assert.ok(await page.locator('#card.show').count(), 'Karte nach Adresswechsel');
+    await page.click('#key');
+    await page.waitForFunction(() => !document.querySelector('#card.show'));
 
     // Tabs
     await page.keyboard.press('Control+t');

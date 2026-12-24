@@ -20,11 +20,13 @@ use webview2_com::{
 use windows::core::{Interface, Result, BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
-use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF, RGN_OR};
 use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STREAM_SEEK_SET};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::SHCreateMemStream;
-use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, MessageBoxW, MB_ICONERROR};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, MessageBoxW, SetWindowPos, HWND_BOTTOM, HWND_TOP, IDYES, MB_ICONERROR, MB_ICONQUESTION, MB_YESNO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+};
 use wry::{WebView, WebViewExtWindows};
 
 type Proxy = EventLoopProxy<Event>;
@@ -33,8 +35,12 @@ pub fn message_box(text: &str) {
     unsafe { MessageBoxW(None, &HSTRING::from(text), windows::core::w!("Oxide"), MB_ICONERROR) };
 }
 
-/// Acryl-Hintergrund und runde Ecken von Windows 11. Liefert `false`, wenn das System das nicht kann.
-pub fn glass(window: &Window) -> bool {
+pub fn ask(text: &str) -> bool {
+    unsafe { MessageBoxW(None, &HSTRING::from(text), windows::core::w!("Oxide"), MB_YESNO | MB_ICONQUESTION) == IDYES }
+}
+
+/// Runde Fensterecken von Windows 11.
+pub fn round_window(window: &Window) {
     let corners = DWMWCP_ROUND;
     unsafe {
         let _ = DwmSetWindowAttribute(
@@ -44,12 +50,35 @@ pub fn glass(window: &Window) -> bool {
             size_of_val(&corners) as u32,
         );
     }
-    // Transparenzeffekte können in Windows abgeschaltet sein (Einstellung, Energiesparen, Grafikkarte).
-    let effects = windows::UI::ViewManagement::UISettings::new().and_then(|s| s.AdvancedEffectsEnabled());
-    if effects == Ok(false) {
-        return false;
+}
+
+/// Legt die Oberfläche unter die Seite oder, solange etwas über ihr schweben soll, darüber: Dann
+/// bekommt sie ein Loch in Form der Seite, in dem nur die Rechtecke `floats` stehen bleiben.
+pub fn float(ui: &WebView, page: wry::Rect, radius: i32, floats: &[[f64; 4]], scale: f64) {
+    let hwnd = ui.hwnd();
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    unsafe {
+        if floats.is_empty() {
+            let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+            SetWindowRgn(hwnd, None, true);
+            return;
+        }
+        let at = page.position.to_physical::<i32>(scale);
+        let size = page.size.to_physical::<i32>(scale);
+        let region = CreateRectRgn(0, 0, 32000, 32000);
+        let cut = |x: i32, y: i32, w: i32, h: i32, r: i32, mode| {
+            let part = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, r * 2, r * 2);
+            CombineRgn(Some(region), Some(region), Some(part), mode);
+            let _ = DeleteObject(part.into());
+        };
+        cut(at.x, at.y, size.width, size.height, radius, RGN_DIFF);
+        for f in floats {
+            let [x, y, w, h] = f.map(|v| (v * scale).round() as i32);
+            cut(x, y, w, h, (18.0 * scale) as i32, RGN_OR);
+        }
+        SetWindowRgn(hwnd, Some(region), true);
+        let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, flags);
     }
-    window_vibrancy::apply_acrylic(window, Some((18, 15, 28, 160))).is_ok()
 }
 
 /// Rundet die Ecken der Seitenfläche ab (0 = eckig).

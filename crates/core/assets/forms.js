@@ -14,12 +14,19 @@ const findLogin = () => {
     }
     return { pw, user };
 };
-let reported = false;
+// '' = kein Formular, 'user' = nur Benutzername (mehrstufige Anmeldung), 'pw' = mit Passwort
+const kind = ({ pw, user }) => (pw ? 'pw' : user && /username/.test(user.autocomplete) ? 'user' : '');
+let reported = '';
 const report = () => {
-    if (reported) return;
-    const { pw } = findLogin();
-    if (pw) { reported = true; __oxform({ t: 'login' }); }
+    const now = kind(findLogin());
+    if (now === reported) return;
+    reported = now;
+    if (now) __oxform({ t: 'login' });
 };
+addEventListener('focusin', e => {
+    const found = findLogin();
+    if (kind(found) && (e.target === found.pw || e.target === found.user)) __oxform({ t: 'field' });
+}, true);
 let lastUser = '', lastSent = '';
 const capture = () => {
     const { pw, user } = findLogin();
@@ -37,9 +44,9 @@ const watch = () => {
     report();
     let queued = false;
     new MutationObserver(() => {
-        if (queued || reported) return;
+        if (queued) return;
         queued = true;
         setTimeout(() => { queued = false; report(); }, 400);
-    }).observe(document.documentElement, { subtree: true, childList: true });
+    }).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'type'] });
 };
 if (document.readyState === 'loading') addEventListener('DOMContentLoaded', watch); else watch();

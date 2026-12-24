@@ -56,6 +56,8 @@ cargo build --release -p oxide-desktop
 
 Unter Linux geht es mit MinGW: `cargo build --release --target x86_64-pc-windows-gnu -p oxide-desktop`.
 
+Beim ersten Öffnen richtet sich `oxide.exe` unter `%LOCALAPPDATA%\Programs\Oxide` ein. Eine neuere Datei zu öffnen aktualisiert die installierte; die Daten liegen getrennt davon in `%LOCALAPPDATA%\Oxide` und bleiben. Mit gesetztem `OXIDE_DATA` startet die Datei ohne Einrichtung mit diesem Datenordner.
+
 **Android** (JDK 17+, Android SDK 36, NDK 28.2.13676358, `cargo install cargo-ndk`, `rustup target add aarch64-linux-android`):
 
 ```

@@ -5,6 +5,8 @@ mod app;
 #[cfg(all(windows, target_env = "gnu"))]
 mod loader;
 #[cfg(windows)]
+mod update;
+#[cfg(windows)]
 mod win;
 
 use app::{App, Event};
@@ -15,6 +17,12 @@ use tao::event::{Event as TaoEvent, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 
 fn main() {
+    #[cfg(all(windows, not(debug_assertions)))]
+    match update::run() {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(e) => win::message_box(&format!("Oxide konnte nicht aktualisiert werden.\n\n{e}")),
+    }
     let event_loop = EventLoopBuilder::<Event>::with_user_event().build();
     let app = match App::new(&event_loop, event_loop.create_proxy()) {
         Ok(app) => app,
