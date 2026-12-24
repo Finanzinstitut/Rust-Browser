@@ -32,8 +32,6 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
-    env:
-      ANDROID_AVD_HOME: /home/runner/avd
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -44,34 +42,51 @@ jobs:
         with: { gradle-version: "8.14.3" }
       - name: Werkzeuge
         run: |
+          rustup target add aarch64-linux-android x86_64-linux-android
+          (yes || true) | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" > /dev/null &
+          [ -x ~/.cargo/bin/cargo-ndk ] || cargo install cargo-ndk --locked & wait
+      - run: gradle -p android assembleRelease -Pabis=arm64-v8a,x86_64
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: android/app/build/outputs/apk/release/app-release.apk }
+
+  # Vulkan mehrfach: Grafikfehler zeigen sich nicht in jedem Durchlauf.
+  geraet:
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        lauf: [vulkan-1, vulkan-2, vulkan-3, vulkan-4, vulkan-5, vulkan-6, arm, bedienen]
+    env:
+      ANDROID_AVD_HOME: /home/runner/avd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: apk }
+      - name: Emulator starten
+        timeout-minutes: 12
+        run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          rustup target add aarch64-linux-android x86_64-linux-android
           sdk=$ANDROID_HOME/cmdline-tools/latest/bin
-          (yes || true) | $sdk/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" emulator platform-tools "system-images;android-36;google_apis;x86_64" > /dev/null &
-          [ -x ~/.cargo/bin/cargo-ndk ] || cargo install cargo-ndk --locked & wait
-          mkdir -p $ANDROID_AVD_HOME
+          (yes || true) | $sdk/sdkmanager emulator platform-tools "system-images;android-36;google_apis;x86_64" > /dev/null
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"; export PATH=$PATH:$ANDROID_HOME/platform-tools
+          mkdir -p $ANDROID_AVD_HOME ergebnis
           echo no | $sdk/avdmanager create avd -n px -k "system-images;android-36;google_apis;x86_64" -d pixel_7
-      - run: gradle -p android assembleRelease -Pabis=arm64-v8a,x86_64
-      - name: Suchen
-        timeout-minutes: 12
-        run: |
-          export PATH=$PATH:$ANDROID_HOME/platform-tools
-          $ANDROID_HOME/emulator/emulator -avd px -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
+          nohup $ANDROID_HOME/emulator/emulator -avd px -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > ergebnis/emulator.log 2>&1 &
           timeout 400 bash -c 'adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
           sleep 15
-          apk=android/app/build/outputs/apk/release/app-release.apk
-          bash tests/device/search.sh $apk suche-vulkan "" skiavk 2>&1 | tee suche.txt
-          bash tests/device/search.sh $apk suche-arm arm64-v8a 2>&1 | tee -a suche.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: suche, path: "suche*" }
-      - name: Oberfläche bedienen
+      - name: Testen
         timeout-minutes: 12
+        shell: bash
         run: |
-          export PATH=$PATH:$ANDROID_HOME/platform-tools
-          bash tests/device/android.sh android/app/build/outputs/apk/release/app-release.apk shots | tee shots.txt
-          cd shots && bash ../tests/device/perf.sh | tee ../perf.txt
+          case ${{ matrix.lauf }} in
+            vulkan-*) bash tests/device/search.sh app-release.apk ergebnis/suche "" skiavk 2>&1 | tee ergebnis/suche.txt ;;
+            arm) bash tests/device/search.sh app-release.apk ergebnis/suche arm64-v8a 2>&1 | tee ergebnis/suche.txt ;;
+            bedienen) bash tests/device/android.sh app-release.apk ergebnis/shots | tee ergebnis/shots.txt
+              cd ergebnis/shots && bash ../../tests/device/perf.sh | tee ../perf.txt ;;
+          esac
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: android, path: "android/app/build/outputs/apk/release/app-release.apk\nshots\nshots.txt\nperf.txt\nemulator.log" }
+        with: { name: "geraet-${{ matrix.lauf }}", path: ergebnis }
