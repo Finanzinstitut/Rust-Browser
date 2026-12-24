@@ -71,6 +71,10 @@ for y in 80 60 40 20 15; do adb shell input motionevent MOVE $((W/2)) $((H*y/100
 adb shell input motionevent UP $((W/2)) $((H*15/100)); wait_ 2; shot leiste_oben
 adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 1; wait_ 4; shot quer
 adb shell settings put system user_rotation 0; wait_ 3
+adb shell am start -a android.intent.action.VIEW -d http://localtest.me:8098/ $app >/dev/null; wait_ 6; shot leiste_oben_farbig
+adb shell input motionevent DOWN $((W/2)) $((H*98/1000)); wait_ .8 # und wieder zurück nach unten
+for y in 20 40 60 80 90; do adb shell input motionevent MOVE $((W/2)) $((H*y/100)); done
+adb shell input motionevent UP $((W/2)) $((H*90/100)); wait_ 3; shot leiste_wieder_unten
 adb shell pidof $app || echo "FEHLER: App läuft nicht mehr"
 adb logcat -d | grep -E "AndroidRuntime|FATAL|oxide|Oxide|$app.*(E|F) " | tail -40 > log.txt
 echo "--- Ergebnisse der Testseite"; cat results.txt

@@ -315,11 +315,12 @@ private fun PageArea(browser: Browser, tab: Tab, keyboard: Int, still: () -> Boo
     val density = LocalDensity.current
     val insets = WindowInsets.statusBars
     val immersive = browser.flag("immersive", false)
-    // Liegt die Leiste oben, beginnt die Seite darunter; ihr oberer Rand fließt bis ganz nach oben weiter.
+    // Liegt die Leiste oben, beginnt die Seite darunter; darüber steht nur die Seitenfarbe.
     val bar = if (browser.flag("bar_top", false)) with(density) { 74.dp.toPx() } else 0f
     val top = bar + (if (immersive && bar == 0f) 0 else insets.getTop(density))
     Box(Modifier.fillMaxSize().background(animateColorAsState(Color(tab.color), label = "top").value).drawBehind {
-        tab.edge?.let { drawImage(it, dstSize = IntSize(size.width.toInt(), ceil(top).toInt()), filterQuality = FilterQuality.Low) }
+        // Nur ohne Leiste: Sonst stünden sie, ihr Schatten oder ein Hinweis mit in der abgelesenen Zeile.
+        if (bar == 0f) tab.edge?.let { drawImage(it, dstSize = IntSize(size.width.toInt(), ceil(top).toInt()), filterQuality = FilterQuality.Low) }
     }) {
         key(tab.id, page) {
             AndroidView(
@@ -332,7 +333,18 @@ private fun PageArea(browser: Browser, tab: Tab, keyboard: Int, still: () -> Boo
         }
         val nowStill by rememberUpdatedState(still)
         // Die oberste Zeile wird vom fertigen Bild abgelesen statt die Seite ein zweites Mal zu zeichnen.
+        val settled = remember { mutableFloatStateOf(bar) }
         LaunchedEffect(tab, page, top) {
+            if (bar > 0f) {
+                settled.floatValue = bar
+                tab.edge = null
+                tab.edgeLight = null
+                return@LaunchedEffect
+            }
+            if (settled.floatValue != bar) {
+                delay(900) // Die Leiste gleitet erst noch nach unten.
+                settled.floatValue = bar
+            }
             snapshotFlow { listOf(tab.moved, tab.loading, tab.color, tab.url, nowStill()) }.conflate().collect {
                 delay(70)
                 if (top > 0f && nowStill() && tab.progress > .3f) browser.activity.readEdge(ceil(top).toInt() + if (tab.loading) 4.dp.toPx(density) else 1)?.let { row ->
