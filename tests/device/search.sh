@@ -19,9 +19,9 @@ search() { # Text, Art des Abschickens
   adb shell input swipe $M $((H*7/10)) $M $((H*3/10)) 300; sleep 2; adb shell input tap $((W*3/10)) $((H*45/100)); sleep 8; shot "treffer"; alive "treffer $1"
   adb shell input keyevent BACK; sleep 2; adb shell input swipe $M $((H*3/10)) $M $((H*7/10)) 300; sleep 2; alive "zurück $1"
 }
+search youtube.com enter
 search wetter%sberlin enter
 search nachrichten vorschlag
-search youtube enter
 adb shell am start -a android.intent.action.VIEW -d https://www.spiegel.de/ $app >/dev/null; sleep 12; shot spiegel; alive "spiegel.de"
 adb shell am start -a android.intent.action.VIEW -d "https://www.google.com/search?q=pixel" $app >/dev/null; sleep 9; shot google; alive "google"
 echo "--- Abstürze"; adb logcat -b crash -d | head -150

@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.dp
 class Backdrop(val layer: GraphicsLayer) {
     /** Lage auf dem Bildschirm; auch gleiche Koordinaten melden, weil sich dahinter Ebenen bewegt haben können. */
     var at by mutableStateOf<LayoutCoordinates?>(null, neverEqualPolicy())
+    /** Aus über Webseiten: Dort ist Glas nur getönt, siehe `onPage` in BrowserUi. */
+    var live by mutableStateOf(true)
 }
 
 @Composable
@@ -51,6 +53,7 @@ fun rememberBackdrop(): Backdrop {
 
 /** Zeichnet den Inhalt normal und schneidet ihn zugleich für [glass] mit. */
 fun Modifier.capture(backdrop: Backdrop) = onGloballyPositioned { backdrop.at = it }.drawWithContent {
+    if (!backdrop.live) return@drawWithContent drawContent()
     backdrop.layer.record { this@drawWithContent.drawContent() }
     drawLayer(backdrop.layer)
 }
@@ -121,7 +124,7 @@ fun Modifier.glass(backdrop: Backdrop, radius: Dp): Modifier = composed {
         .shadow(12.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = .5f), spotColor = Color.Black.copy(alpha = .5f))
         .clip(shape)
         .drawWithContent {
-            if (Build.VERSION.SDK_INT >= 31 && frost != null && size.minDimension > 1) {
+            if (Build.VERSION.SDK_INT >= 31 && frost != null && backdrop.live && size.minDimension > 1) {
                 frost.applyTo(layer, size)
                 layer.record(IntSize(size.width.toInt(), size.height.toInt())) {
                     drawRect(palette.ink)
@@ -134,7 +137,7 @@ fun Modifier.glass(backdrop: Backdrop, radius: Dp): Modifier = composed {
                 }
                 drawLayer(layer)
             } else {
-                drawRect(palette.ink.copy(alpha = .82f))
+                drawRect(palette.ink.copy(alpha = .86f))
             }
             drawRect(palette.glass)
             drawContent()
@@ -152,35 +155,4 @@ fun Modifier.pane(radius: Dp): Modifier = composed {
     val p = LocalPalette.current
     val shape = RoundedCornerShape(radius)
     clip(shape).background(p.fill).border(1.dp, p.line.copy(alpha = .12f), shape)
-}
-
-/** Höhe des Streifens am oberen Seitenrand, der nach oben gestreckt wird. */
-private const val STRIP = 2
-
-/**
- * Lässt die Seite unter die Statusleiste „weiterfließen“, sodass kein Balken entsteht: Ihr oberster
- * Streifen wird gestreckt und waagerecht weichgezeichnet. Bewusst ohne eigenen Shader, denn das hier
- * wird beim Scrollen in jedem Bild gezeichnet.
- */
-fun Modifier.flowUnderStatusBar(backdrop: Backdrop, inset: Float, fallback: Color): Modifier = composed {
-    if (Build.VERSION.SDK_INT < 31 || inset <= 0) return@composed background(fallback)
-    val strip = rememberGraphicsLayer()
-    val layer = rememberGraphicsLayer()
-    remember(inset) {
-        strip.compositingStrategy = CompositingStrategy.Offscreen
-        layer.renderEffect = RenderEffect.createBlurEffect(inset * .2f, 1f, Shader.TileMode.CLAMP).asComposeRenderEffect()
-    }
-    drawWithContent {
-        drawRect(fallback)
-        val width = size.width.toInt()
-        strip.record(IntSize(width, STRIP)) {
-            drawRect(fallback)
-            drawLayer(backdrop.layer)
-        }
-        layer.record(IntSize(width, inset.toInt())) {
-            withTransform({ scale(1f, inset / STRIP, Offset.Zero) }) { drawLayer(strip) }
-        }
-        drawLayer(layer)
-        drawContent()
-    }
 }

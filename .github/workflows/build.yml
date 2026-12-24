@@ -22,7 +22,7 @@ jobs:
       - uses: actions/cache@v4
         with: { path: "target\n~/.cargo/registry", key: "windows-${{ hashFiles('Cargo.lock') }}" }
       - run: cargo build --release -p oxide-desktop
-      - name: Bedienen und fotografieren
+      - name: Suchen
         shell: pwsh
         run: ./tests/device/windows.ps1 target/release/oxide.exe shots | Tee-Object shots.txt
       - uses: actions/upload-artifact@v4
@@ -52,7 +52,7 @@ jobs:
           mkdir -p $ANDROID_AVD_HOME
           echo no | $sdk/avdmanager create avd -n px -k "system-images;android-36;google_apis;x86_64" -d pixel_7
       - run: gradle -p android assembleRelease -Pabis=arm64-v8a,x86_64
-      - name: Bedienen und fotografieren
+      - name: Suchen
         run: |
           export PATH=$PATH:$ANDROID_HOME/platform-tools
           $ANDROID_HOME/emulator/emulator -avd px -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
@@ -61,8 +61,13 @@ jobs:
           apk=android/app/build/outputs/apk/release/app-release.apk
           bash tests/device/search.sh $apk suche-vulkan "" skiavk 2>&1 | tee suche.txt
           bash tests/device/search.sh $apk suche-arm arm64-v8a 2>&1 | tee -a suche.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: suche, path: "suche*" }
+      - name: Oberfläche bedienen
+        run: |
+          export PATH=$PATH:$ANDROID_HOME/platform-tools
           bash tests/device/android.sh android/app/build/outputs/apk/release/app-release.apk shots | tee shots.txt
           cd shots && bash ../tests/device/perf.sh | tee ../perf.txt
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: android, path: "android/app/build/outputs/apk/release/app-release.apk\nshots\nshots.txt\nsuche*\nperf.txt\nemulator.log" }
+        with: { name: android, path: "android/app/build/outputs/apk/release/app-release.apk\nshots\nshots.txt\nperf.txt\nemulator.log" }

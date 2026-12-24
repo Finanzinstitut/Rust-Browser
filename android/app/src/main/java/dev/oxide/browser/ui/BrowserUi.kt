@@ -9,6 +9,7 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -55,6 +56,7 @@ import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -136,6 +138,10 @@ fun OxideUi(browser: Browser) = BoxWithConstraints(Modifier.fillMaxSize().backgr
     val sheet = browser.sheet
     val depth = animateFloatAsState(if (sheet != null) 1f else 0f, smooth(), label = "depth")
     val keyboard = pageKeyboard(browser)
+    // Webseiten zeichnet WebView über den Grafikchip selbst. Sie werden deshalb genau einmal und ohne
+    // Effekt gezeichnet; mehrfach oder weichgezeichnet bringt das manche Grafiktreiber zum Absturz.
+    val onPage = browser.current.url.isNotEmpty()
+    SideEffect { backdrop.live = !onPage }
 
     suspend fun snapshot() {
         val tab = browser.current
@@ -175,7 +181,7 @@ fun OxideUi(browser: Browser) = BoxWithConstraints(Modifier.fillMaxSize().backgr
             scaleY = s
             translationX = sign(pull.value) * back * size.width * .1f
             translationY = pullY * back * .12f
-            if (depth > .01f && Build.VERSION.SDK_INT >= 31) {
+            if (depth > .01f && !onPage && Build.VERSION.SDK_INT >= 31) {
                 val r = 22.dp.toPx() * depth
                 renderEffect = BlurEffect(r, r, TileMode.Clamp)
             }
@@ -196,7 +202,7 @@ fun OxideUi(browser: Browser) = BoxWithConstraints(Modifier.fillMaxSize().backgr
         }
     }
     // Ohne Weichzeichner (Android 10/11) muss der Schleier allein für Lesbarkeit sorgen.
-    val veil = if (Build.VERSION.SDK_INT >= 31) .38f else .8f
+    val veil = if (Build.VERSION.SDK_INT >= 31 && !onPage) .38f else .8f
     Box(Modifier.fillMaxSize().drawBehind { if (depth.value > 0f) drawRect(p.ink.copy(alpha = (veil * depth.value).coerceIn(0f, 1f))) })
 
     // „Zurück“ wischen: die Seite folgt dem Finger; am Anfang des Verlaufs übernimmt Android selbst
@@ -294,24 +300,20 @@ private fun BoxScope.Notice(browser: Browser) {
 private fun PageArea(browser: Browser, tab: Tab, keyboard: Int) {
     val page = tab.page
     if (page == null || tab.url.isEmpty()) return StartPage(browser)
-    val web = rememberBackdrop()
     val density = LocalDensity.current
     val insets = WindowInsets.statusBars
     val immersive = browser.flag("immersive", false)
     // Liegt die Leiste oben, beginnt die Seite darunter; ihr oberer Rand fließt bis ganz nach oben weiter.
     val bar = if (browser.flag("bar_top", false)) with(density) { 74.dp.toPx() } else 0f
     val top = bar + (if (immersive && bar == 0f) 0 else insets.getTop(density))
-    Box(Modifier.fillMaxSize().flowUnderStatusBar(web, top, Color(tab.color))) {
+    Box(Modifier.fillMaxSize().background(animateColorAsState(Color(tab.color), label = "top").value)) {
         key(tab.id, page) {
             AndroidView(
                 {
                     (page.parent as? ViewGroup)?.removeView(page)
-                    // Glas und Statuszeile zeichnen die Seite mehrfach; ohne dies rastert WebView nur den
-                    // zuletzt gezeichneten Ausschnitt und der Rest bleibt beim Scrollen leer.
-                    page.settings.offscreenPreRaster = true
                     page
                 },
-                Modifier.fillMaxSize().padding(top = with(density) { top.toDp() }, bottom = with(density) { keyboard.toDp() }).capture(web),
+                Modifier.fillMaxSize().padding(top = with(density) { top.toDp() }, bottom = with(density) { keyboard.toDp() }),
             )
         }
         val progress = remember(tab) { Animatable(0f) }
