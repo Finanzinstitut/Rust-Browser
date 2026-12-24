@@ -49,7 +49,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: apk, path: android/app/build/outputs/apk/release/app-release.apk }
 
-  # Vulkan mehrfach: Grafikfehler zeigen sich nicht in jedem Durchlauf.
+  # Vulkan fehlt hier mit Absicht: Der Treiber des Emulators friert dabei auch bei einer nackten WebView ein
+  # (Gegenprobe: tests/device/control.sh). Von Hand: search.sh app.apk ausgabe "" skiavk
   geraet:
     needs: android
     runs-on: ubuntu-latest
@@ -57,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lauf: [vulkan-1, vulkan-2, arm, bedienen, gegenprobe-1, gegenprobe-2, gegenprobe-3, gegenprobe-4, gegenprobe-5, gegenprobe-6]
+        lauf: [suche, arm, bedienen]
     env:
       ANDROID_AVD_HOME: /home/runner/avd
     steps:
@@ -82,8 +83,7 @@ jobs:
         shell: bash
         run: |
           case ${{ matrix.lauf }} in
-            vulkan-*) bash tests/device/search.sh app-release.apk ergebnis/suche "" skiavk 2>&1 | tee ergebnis/suche.txt ;;
-            gegenprobe-*) bash tests/device/control.sh ergebnis/suche 2>&1 | tee ergebnis/suche.txt ;;
+            suche) bash tests/device/search.sh app-release.apk ergebnis/suche 2>&1 | tee ergebnis/suche.txt ;;
             arm) bash tests/device/search.sh app-release.apk ergebnis/suche arm64-v8a 2>&1 | tee ergebnis/suche.txt ;;
             bedienen) bash tests/device/android.sh app-release.apk ergebnis/shots | tee ergebnis/shots.txt
               cd ergebnis/shots && bash ../../tests/device/perf.sh | tee ../perf.txt ;;
