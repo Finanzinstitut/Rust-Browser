@@ -75,6 +75,7 @@ adb shell am start -a android.intent.action.VIEW -d http://localtest.me:8098/ $a
 adb shell input motionevent DOWN $((W/2)) $((H*98/1000)); wait_ .8 # und wieder zurück nach unten
 for y in 20 40 60 80 90; do adb shell input motionevent MOVE $((W/2)) $((H*y/100)); done
 adb shell input motionevent UP $((W/2)) $((H*90/100)); wait_ 3; shot leiste_wieder_unten
+swipe .5 500 .5 300 600; for i in 1 2 3 4; do swipe .5 400 .5 372 700 1; shot text_am_rand; done # keine Schlieren neben der Uhr
 adb shell pidof $app || echo "FEHLER: App läuft nicht mehr"
 adb logcat -d | grep -E "AndroidRuntime|FATAL|oxide|Oxide|$app.*(E|F) " | tail -40 > log.txt
 echo "--- Ergebnisse der Testseite"; cat results.txt

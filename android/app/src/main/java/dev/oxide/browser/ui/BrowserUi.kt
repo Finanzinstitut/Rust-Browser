@@ -1,5 +1,6 @@
 package dev.oxide.browser.ui
 
+import android.graphics.Bitmap
 import android.os.Build
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -125,6 +126,13 @@ import kotlin.math.roundToInt
 import kotlin.math.sign
 
 private fun Dp.toPx(density: Density) = with(density) { roundToPx() }
+
+/** Lässt sanfte Verläufe stehen; springt die Farbe (Text, Logo, Bild), bleibt nur die mittlere Farbe der Zeile. */
+private fun calm(row: Bitmap) {
+    val c = IntArray(row.width) { row[it, 0] }
+    fun jump(a: Int, b: Int) = intArrayOf(16, 8, 0).maxOf { abs((a shr it and 255) - (b shr it and 255)) }
+    if ((1 until c.size).any { jump(c[it - 1], c[it]) > 24 }) row.eraseColor(c.sortedBy { ColorUtils.calculateLuminance(it) }[c.size / 2])
+}
 
 /** Lücke zwischen zwei Seiten beim Wischen zwischen Tabs. */
 private val GAP = 18.dp
@@ -349,6 +357,7 @@ private fun PageArea(browser: Browser, tab: Tab, keyboard: Int, still: () -> Boo
                 delay(70)
                 if (top > 0f && nowStill() && tab.progress > .3f) browser.activity.readEdge(ceil(top).toInt() + if (tab.loading) 4.dp.toPx(density) else 1)?.let { row ->
                     if (!nowStill()) return@let
+                    calm(row)
                     tab.edge = row.asImageBitmap()
                     tab.edgeLight = (0 until row.width).map { ColorUtils.calculateLuminance(row[it, 0]) }.average() > .4
                 }
