@@ -56,7 +56,9 @@ print((int(m[1])+int(m[3]))//2, (int(m[2])+int(m[4]))//2) if m else sys.exit(1)"
 secure() { shot "$1" >/dev/null; mkdir -p tmp; adb emu screenrecord screenshot "$out/tmp" >/dev/null 2>&1; sleep 1; mv "$(ls -t tmp/*.png | head -1)" "$(printf %02d-%s.png $n "$1")"; echo "$1 (gesichert)"; }
 top() { adb shell input tap "$(python3 -c "print(int($W*$1))")" "$(python3 -c "print(int($2*$D/160))")"; wait_ "${3:-1.2}"; } # y in dp von oben
 tap .91 54 2; tap .68 60 2                       # Menü → Import
-top .5 249 4; tap_text passwoerter.csv; wait_ 3  # Datei auswählen → verlangt erst einen Tresor
+top .5 249 4
+adb shell uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; adb exec-out cat /data/local/tmp/ui.xml | grep -q passwoerter.csv || { top .07 78 2; tap_text Downloads; } # „Zuletzt“ ist manchmal leer
+tap_text passwoerter.csv; wait_ 3  # Datei auswählen → verlangt erst einen Tresor
 secure tresor_anlegen
 top .4 278 1; adb shell input text Testpasswort9; wait_ .5; top .4 365 1; adb shell input text Testpasswort9; adb shell input keyevent ENTER; wait_ 7
 secure importiert

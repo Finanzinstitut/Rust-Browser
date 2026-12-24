@@ -77,6 +77,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -96,6 +98,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -109,11 +114,17 @@ import dev.oxide.browser.hostOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import kotlin.math.abs
+import androidx.core.graphics.get
+import androidx.core.graphics.ColorUtils
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.sign
+
+private fun Dp.toPx(density: Density) = with(density) { roundToPx() }
 
 /** Lücke zwischen zwei Seiten beim Wischen zwischen Tabs. */
 private val GAP = 18.dp
@@ -152,6 +163,7 @@ fun OxideUi(browser: Browser) = BoxWithConstraints(Modifier.fillMaxSize().backgr
     LaunchedEffect(browser.current, browser.current.loading) {
         if (browser.current.loading) return@LaunchedEffect
         delay(900)
+        browser.current.moved++ // Nachgeladenes kann den oberen Rand verändert haben.
         if (browser.sheet == null && browser.fullscreen == null && keyboard == 0 && swipe.value == 0f && pull.value == 0f) snapshot()
     }
     fun show(target: Sheet) {
@@ -194,7 +206,7 @@ fun OxideUi(browser: Browser) = BoxWithConstraints(Modifier.fillMaxSize().backgr
         Box(Modifier.fillMaxSize().capture(backdrop)) {
             val tabs = browser.tabs
             val index = tabs.indexOf(browser.current)
-            Box(Modifier.fillMaxSize().graphicsLayer { translationX = swipe.value }) { PageArea(browser, browser.current, keyboard) }
+            Box(Modifier.fillMaxSize().graphicsLayer { translationX = swipe.value }) { PageArea(browser, browser.current, keyboard) { sheet == null && !swiping && pull.value == 0f && depth.value == 0f && browser.fullscreen == null } }
             if (swiping) {
                 tabs.getOrNull(index - 1)?.let { Box(Modifier.fillMaxSize().graphicsLayer { translationX = swipe.value - step }) { Preview(it) } }
                 tabs.getOrNull(index + 1)?.let { Box(Modifier.fillMaxSize().graphicsLayer { translationX = swipe.value + step }) { Preview(it) } }
@@ -297,7 +309,7 @@ private fun BoxScope.Notice(browser: Browser) {
 
 /** Die Seite selbst: randlos, unter die Statusleiste weiterfließend und bis unter die Gestenleiste. */
 @Composable
-private fun PageArea(browser: Browser, tab: Tab, keyboard: Int) {
+private fun PageArea(browser: Browser, tab: Tab, keyboard: Int, still: () -> Boolean) {
     val page = tab.page
     if (page == null || tab.url.isEmpty()) return StartPage(browser)
     val density = LocalDensity.current
@@ -306,7 +318,9 @@ private fun PageArea(browser: Browser, tab: Tab, keyboard: Int) {
     // Liegt die Leiste oben, beginnt die Seite darunter; ihr oberer Rand fließt bis ganz nach oben weiter.
     val bar = if (browser.flag("bar_top", false)) with(density) { 74.dp.toPx() } else 0f
     val top = bar + (if (immersive && bar == 0f) 0 else insets.getTop(density))
-    Box(Modifier.fillMaxSize().background(animateColorAsState(Color(tab.color), label = "top").value)) {
+    Box(Modifier.fillMaxSize().background(animateColorAsState(Color(tab.color), label = "top").value).drawBehind {
+        tab.edge?.let { drawImage(it, dstSize = IntSize(size.width.toInt(), ceil(top).toInt()), filterQuality = FilterQuality.Low) }
+    }) {
         key(tab.id, page) {
             AndroidView(
                 {
@@ -315,6 +329,18 @@ private fun PageArea(browser: Browser, tab: Tab, keyboard: Int) {
                 },
                 Modifier.fillMaxSize().padding(top = with(density) { top.toDp() }, bottom = with(density) { keyboard.toDp() }),
             )
+        }
+        val nowStill by rememberUpdatedState(still)
+        // Die oberste Zeile wird vom fertigen Bild abgelesen statt die Seite ein zweites Mal zu zeichnen.
+        LaunchedEffect(tab, page, top) {
+            snapshotFlow { listOf(tab.moved, tab.loading, tab.color, tab.url, nowStill()) }.conflate().collect {
+                delay(70)
+                if (top > 0f && nowStill() && tab.progress > .3f) browser.activity.readEdge(ceil(top).toInt() + if (tab.loading) 4.dp.toPx(density) else 1)?.let { row ->
+                    if (!nowStill()) return@let
+                    tab.edge = row.asImageBitmap()
+                    tab.edgeLight = (0 until row.width).map { ColorUtils.calculateLuminance(row[it, 0]) }.average() > .4
+                }
+            }
         }
         val progress = remember(tab) { Animatable(0f) }
         LaunchedEffect(tab) {

@@ -38,6 +38,12 @@ class Tab(val id: Long, url: String = "", title: String = "") {
     var canForward by mutableStateOf(false)
     var blocked by mutableIntStateOf(0)
     var color by mutableIntStateOf(0xFFFFFFFF.toInt())
+    /** Oberste sichtbare Pixelzeile der Seite; sie läuft unter der Statusleiste weiter. */
+    var edge by mutableStateOf<ImageBitmap?>(null)
+    /** Ob diese Zeile hell ist; `null`, solange sie fehlt. */
+    var edgeLight by mutableStateOf<Boolean?>(null)
+    /** Zählt Scrollbewegungen, damit [edge] mitwandert. */
+    var moved by mutableIntStateOf(0)
     var thumb by mutableStateOf<ImageBitmap?>(null)
     var page by mutableStateOf<Page?>(null)
     var loginOrigin by mutableStateOf<String?>(null)
@@ -346,6 +352,7 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
     }
 
     fun onPageScroll(tab: Tab, dy: Int, y: Int, atEnd: Boolean) {
+        tab.moved++
         if (tab !== current) return
         // Kleine Zitterbewegungen ignorieren: erst nach ~40 dp in eine Richtung reagieren.
         scrolled = if (scrolled.toLong() * dy < 0) dy else scrolled + dy

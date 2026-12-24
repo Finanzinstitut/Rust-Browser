@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
             OxideTheme(browser.settings["theme"]) {
                 val dark = isDark(browser.settings["theme"])
                 val tab = browser.current
-                val lightTop = if (tab.url.isEmpty() || browser.sheet != null) !dark else ColorUtils.calculateLuminance(tab.color) > .5
+                val lightTop = if (tab.url.isEmpty() || browser.sheet != null) !dark else tab.edgeLight ?: (ColorUtils.calculateLuminance(tab.color) > .5)
                 LaunchedEffect(lightTop) { WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = lightTop }
                 LaunchedEffect(browser.settings["immersive"]) { if (browser.fullscreen == null) applyBars() }
                 LaunchedEffect(browser.sheet == Sheet.Vault) {
@@ -193,6 +193,17 @@ class MainActivity : ComponentActivity() {
         val image = createBitmap(area.width() / 3, area.height() / 3, Bitmap.Config.RGB_565)
         runCatching {
             PixelCopy.request(window, area, image, { result -> if (done.isActive) done.resume(image.asImageBitmap().takeIf { result == PixelCopy.SUCCESS }) }, view.handler)
+        }.onFailure { if (done.isActive) done.resume(null) }
+    }
+
+    /** Liest die Pixelzeile bei [y] vom fertigen Bildschirminhalt ab, stark verkleinert, damit Text darin verschwimmt. */
+    suspend fun readEdge(y: Int): Bitmap? = suspendCancellableCoroutine { done ->
+        val view = window.decorView
+        val area = Rect(0, y, view.width, y + 2)
+        if (view.width == 0 || area.bottom > view.height) return@suspendCancellableCoroutine done.resume(null)
+        val image = createBitmap(24, 1)
+        runCatching {
+            PixelCopy.request(window, area, image, { result -> if (done.isActive) done.resume(image.takeIf { result == PixelCopy.SUCCESS }) }, view.handler)
         }.onFailure { if (done.isActive) done.resume(null) }
     }
 
