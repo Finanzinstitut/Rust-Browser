@@ -59,8 +59,8 @@ jobs:
           timeout 400 bash -c 'adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
           sleep 15
           apk=android/app/build/outputs/apk/release/app-release.apk
-          bash tests/device/search.sh $apk suche-arm arm64-v8a 2>&1 | tee suche.txt
-          bash tests/device/search.sh $apk suche-x86 2>&1 | tee -a suche.txt
+          bash tests/device/search.sh $apk suche-vulkan "" skiavk 2>&1 | tee suche.txt
+          bash tests/device/search.sh $apk suche-arm arm64-v8a 2>&1 | tee -a suche.txt
           bash tests/device/android.sh android/app/build/outputs/apk/release/app-release.apk shots | tee shots.txt
           cd shots && bash ../tests/device/perf.sh | tee ../perf.txt
       - uses: actions/upload-artifact@v4

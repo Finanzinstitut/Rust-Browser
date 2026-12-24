@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Sucht wirklich im Netz und meldet jeden Absturz: search.sh app.apk ausgabeordner [abi]
+# Sucht wirklich im Netz und meldet jeden Absturz: search.sh app.apk ausgabeordner [abi] [skiagl|skiavk]
 set -uo pipefail
-apk=$(realpath "$1"); out=$2; abi=${3:-}; app=dev.oxide.browser; mkdir -p "$out"; cd "$out"
+apk=$(realpath "$1"); out=$2; abi=${3:-}; gpu=${4:-}; app=dev.oxide.browser; mkdir -p "$out"; cd "$out"
 read -r W H < <(adb shell wm size | tail -1 | grep -o '[0-9]*x[0-9]*' | tr x ' ')
 D=$(adb shell wm density | tail -1 | grep -o '[0-9]*$'); B=$((H-54*D/160)); M=$((W/2)); n=0
 shot() { n=$((n+1)); adb exec-out screencap -p > "$(printf %02d-%s.png $n "$1")"; }
 adb uninstall $app >/dev/null 2>&1
 adb install ${abi:+--abi $abi} "$apk" || exit 1
-adb logcat -c; adb logcat -b crash -c
+[ -n "$gpu" ] && { adb root >/dev/null; sleep 3; adb wait-for-device; adb shell setprop debug.hwui.renderer $gpu; }
+echo "=== $out ==="; adb logcat -c; adb logcat -b crash -c
 alive() { local p; p=$(adb shell pidof $app); if [ "$p" = "$pid" ]; then echo "ok: $1"; else echo "FEHLER: Absturz bei: $1"; adb shell am start -W -n $app/.MainActivity >/dev/null; sleep 5; pid=$(adb shell pidof $app); fi; }
 adb shell am start -W -n $app/.MainActivity >/dev/null; sleep 8; pid=$(adb shell pidof $app); shot start
-adb shell dumpsys package $app | grep -m1 primaryCpuAbi
+adb shell dumpsys package $app | grep -m1 primaryCpuAbi; adb shell dumpsys gfxinfo $app | grep -m1 Pipeline
 search() { # Text, Art des Abschickens
   adb shell input tap $M $B; sleep 3; adb shell input text "$1"; sleep 4; shot "tippen"; alive "tippen $1"
   if [ "$2" = enter ]; then adb shell input keyevent ENTER; else adb shell input tap $M $((H*48/100)); fi
@@ -26,3 +27,4 @@ adb shell am start -a android.intent.action.VIEW -d "https://www.google.com/sear
 echo "--- Abstürze"; adb logcat -b crash -d | head -150
 adb shell dumpsys activity exit-info $app | head -40
 adb logcat -d > logcat.txt
+[ -n "$gpu" ] && adb shell setprop debug.hwui.renderer "''"
