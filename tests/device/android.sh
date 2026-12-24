@@ -22,8 +22,8 @@ adb push passwoerter.csv /sdcard/Download/ >/dev/null
 adb logcat -c
 adb shell am start -W -n $app/.MainActivity; wait_ 5; shot start
 adb shell am start -W -a android.intent.action.VIEW -d http://localtest.me:8098/ $app; wait_ 7; shot seite
-swipe .5 500 .5 200 300; shot gescrollt
-swipe .5 200 .5 700 300; shot zurueckgescrollt
+swipe .5 200 .5 700 300; shot gescrollt
+swipe .5 500 .5 200 300; shot zurueckgescrollt
 adb shell am start -a android.intent.action.VIEW -d http://localtest.me:8098/zwei $app; wait_ 4
 swipe .3 54 .9 54 250; shot tabwechsel
 tap .5 54 2.5; shot suche
@@ -75,7 +75,7 @@ adb shell am start -a android.intent.action.VIEW -d http://localtest.me:8098/ $a
 adb shell input motionevent DOWN $((W/2)) $((H*98/1000)); wait_ .8 # und wieder zurück nach unten
 for y in 20 40 60 80 90; do adb shell input motionevent MOVE $((W/2)) $((H*y/100)); done
 adb shell input motionevent UP $((W/2)) $((H*90/100)); wait_ 3; shot leiste_wieder_unten
-swipe .5 500 .5 300 600; for i in 1 2 3 4; do swipe .5 400 .5 372 700 1; shot text_am_rand; done # keine Schlieren neben der Uhr
+swipe .5 300 .5 560 900; for i in 1 2 3 4 5 6; do swipe .5 372 .5 400 700 1; shot text_am_rand; done # keine Schlieren neben der Uhr
 adb shell pidof $app || echo "FEHLER: App läuft nicht mehr"
 adb logcat -d | grep -E "AndroidRuntime|FATAL|oxide|Oxide|$app.*(E|F) " | tail -40 > log.txt
 echo "--- Ergebnisse der Testseite"; cat results.txt

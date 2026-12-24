@@ -13,7 +13,7 @@ alive() { local p; adb get-state >/dev/null 2>&1 || { echo "FEHLER: Gerät weg (
 adb shell am start -W -n $app/.MainActivity >/dev/null; sleep 8; pid=$(adb shell pidof $app); shot start
 adb shell dumpsys package $app | grep -m1 primaryCpuAbi; adb shell dumpsys gfxinfo $app | grep -m1 Pipeline
 search() { # Text, Art des Abschickens
-  adb shell input tap $M $B; sleep 3; adb shell input text "$1"; sleep 4; shot "tippen"; alive "tippen $1"
+  shot vorher; adb shell input tap $M $B; sleep 3; adb shell input text "$1"; sleep 4; shot "tippen"; alive "tippen $1"
   if [ "$2" = enter ]; then adb shell input keyevent ENTER; else adb shell input tap $M $((H*48/100)); fi
   sleep 9; shot "ergebnis"; alive "suche $1 ($2)"
   adb shell input swipe $M $((H*7/10)) $M $((H*3/10)) 300; sleep 2; adb shell input tap $((W*3/10)) $((H*45/100)); sleep 8; shot "treffer"; alive "treffer $1"
