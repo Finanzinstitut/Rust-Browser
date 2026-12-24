@@ -103,6 +103,9 @@ private class Frost(private val radius: Float, private val depth: Float, blur: F
     }
 }
 
+/** NUR ZUM MESSEN, kommt wieder raus: Bits schalten Effekte ab. */
+object Probe { var off = 0; fun has(bit: Int) = off and bit != 0 }
+
 /** Echtes Milchglas über dem mitgeschnittenen Hintergrund, mit Lichtkante. */
 fun Modifier.glass(backdrop: Backdrop, radius: Dp): Modifier = composed {
     val palette = LocalPalette.current
@@ -116,10 +119,10 @@ fun Modifier.glass(backdrop: Backdrop, radius: Dp): Modifier = composed {
     this
         .onGloballyPositioned { at = it }
         // Der weiche Schatten löst helles Glas von hellen Seiten.
-        .shadow(12.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = .5f), spotColor = Color.Black.copy(alpha = .5f))
+        .shadow(if (Probe.has(4)) 0.dp else 12.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = .5f), spotColor = Color.Black.copy(alpha = .5f))
         .clip(shape)
         .drawWithContent {
-            if (Build.VERSION.SDK_INT >= 31 && frost != null && size.minDimension > 1) {
+            if (Build.VERSION.SDK_INT >= 31 && frost != null && size.minDimension > 1 && !Probe.has(8)) {
                 frost.applyTo(layer, size)
                 layer.record(IntSize(size.width.toInt(), size.height.toInt())) {
                     drawRect(palette.ink)
@@ -176,7 +179,7 @@ half4 main(float2 p) {
 
 /** Lässt die Seite unter die Statusleiste „weiterfließen“, sodass kein Balken entsteht. */
 fun Modifier.flowUnderStatusBar(backdrop: Backdrop, inset: Float, fallback: Color): Modifier = composed {
-    if (Build.VERSION.SDK_INT < 33 || inset <= 0) return@composed background(fallback)
+    if (Build.VERSION.SDK_INT < 33 || inset <= 0 || Probe.has(1)) return@composed background(fallback)
     val layer = rememberGraphicsLayer()
     val shader = remember { RuntimeShader(EXTEND) }
     val width = remember(inset) { floatArrayOf(0f) }

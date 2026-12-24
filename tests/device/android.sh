@@ -17,6 +17,8 @@ adb install -r "$apk" || exit 1
 adb reverse tcp:8098 tcp:8098
 adb shell settings put system screen_off_timeout 1800000
 adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural 2>/dev/null; wait_ 3
+printf 'name,url,username,password,note\nTest,http://localtest.me:8098/,anna,"Geheim,123!",\nShop,https://shop.example/,anna@example.org,abc,\n' > passwoerter.csv
+adb push passwoerter.csv /sdcard/Download/ >/dev/null
 adb logcat -c
 adb shell am start -W -n $app/.MainActivity; wait_ 5; shot start
 adb shell am start -W -a android.intent.action.VIEW -d http://localtest.me:8098/ $app; wait_ 7; shot seite
@@ -41,7 +43,7 @@ adb shell input motionevent UP $((W*280/1080)) $((H/2)); wait_ 2; shot nach_gest
 # Tippt auf ein Element mit diesem Text (nur in Fenstern ohne Daueranimation, also außerhalb von Oxide).
 tap_text() {
   local at try
-  for try in 1 2 3 4 5; do
+  for try in $(seq 12); do
   adb shell uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1
   at=$(adb exec-out cat /data/local/tmp/ui.xml | python3 -c "
 import re,sys
@@ -53,8 +55,6 @@ print((int(m[1])+int(m[3]))//2, (int(m[2])+int(m[4]))//2) if m else sys.exit(1)"
 }
 secure() { shot "$1" >/dev/null; mkdir -p tmp; adb emu screenrecord screenshot "$out/tmp" >/dev/null 2>&1; sleep 1; mv "$(ls -t tmp/*.png | head -1)" "$(printf %02d-%s.png $n "$1")"; echo "$1 (gesichert)"; }
 top() { adb shell input tap "$(python3 -c "print(int($W*$1))")" "$(python3 -c "print(int($2*$D/160))")"; wait_ "${3:-1.2}"; } # y in dp von oben
-printf 'name,url,username,password,note\nTest,http://localtest.me:8098/,anna,"Geheim,123!",\nShop,https://shop.example/,anna@example.org,abc,\n' > passwoerter.csv
-adb push passwoerter.csv /sdcard/Download/ >/dev/null
 tap .91 54 2; tap .68 60 2                       # Menü → Import
 top .5 249 4; tap_text passwoerter.csv; wait_ 3  # Datei auswählen → verlangt erst einen Tresor
 secure tresor_anlegen

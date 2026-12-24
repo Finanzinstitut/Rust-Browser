@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.dark(0), SystemBarStyle.dark(0))
         super.onCreate(state)
+        dev.oxide.browser.ui.Probe.off = android.provider.Settings.Global.getInt(contentResolver, "oxide_off", 0)
         window.isNavigationBarContrastEnforced = false
         window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
         // Volle Bildwiederholrate (90/120 Hz) für die Animationen.
