@@ -338,19 +338,23 @@ impl Shield {
             .into();
         let mut texts = Vec::new();
         for l in LISTS {
-            let text = agent
-                .get(l.url)
-                .call()
-                .and_then(|mut r| r.body_mut().with_config().limit(30_000_000).read_to_string())
-                .map_err(|e| format!("{}: {e}", l.name))?;
-            texts.push((text, l.trusted));
+            match agent.get(l.url).call().and_then(|mut r| r.body_mut().with_config().limit(30_000_000).read_to_string()) {
+                Ok(text) => texts.push((text, l.trusted)),
+                // Eine eingestellte Liste darf die Aktualisierung der übrigen nicht für immer aufhalten.
+                Err(ureq::Error::StatusCode(404 | 410)) => {}
+                Err(e) => return Err(format!("{}: {e}", l.name)),
+            }
         }
+        if texts.len() + 2 < LISTS.len() {
+            return Err("Zu viele Filterlisten fehlen".into());
+        }
+        let count = texts.len();
         let engine = build_engine(texts);
         let tmp = self.0.cache.with_extension("tmp");
         std::fs::write(&tmp, pack(&engine)).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &self.0.cache).map_err(|e| e.to_string())?;
         self.install(engine);
-        Ok(LISTS.len())
+        Ok(count)
     }
 }
 
