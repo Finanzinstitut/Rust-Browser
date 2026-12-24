@@ -146,7 +146,7 @@ const mock = () => {
     await page.keyboard.press('Control+f');
     await page.locator('#infobar input').fill('wort');
     await page.waitForFunction(() => window.calls.some(c => c[0] === 'host.find' && c[1].text === 'wort'));
-    assert.ok(await called('host.layout') >= 2);
+    assert.ok(await called('host.layout') >= 1); // Nur die Suche verschiebt die Seite
     await page.evaluate(() => { document.documentElement.classList.add('light'); window.__event('state', { ...window.st, active: 2 }); });
     await shot('9-hell');
     assert.deepStrictEqual(problems, []);
