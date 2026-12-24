@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lauf: [vulkan-1, vulkan-2, vulkan-3, vulkan-4, vulkan-5, vulkan-6, arm, bedienen, gegenprobe-1, gegenprobe-2, gegenprobe-3, gegenprobe-4]
+        lauf: [vulkan-1, vulkan-2, arm, bedienen, gegenprobe-1, gegenprobe-2, gegenprobe-3, gegenprobe-4, gegenprobe-5, gegenprobe-6]
     env:
       ANDROID_AVD_HOME: /home/runner/avd
     steps:
