@@ -563,13 +563,22 @@ private fun Chips(browser: Browser, backdrop: Backdrop) {
     val origin = tab.loginOrigin
     var logins by remember { mutableStateOf<List<JSONObject>?>(null) }
     var locked by remember { mutableStateOf(false) }
-    LaunchedEffect(origin, browser.vaultUnlocked) {
+    LaunchedEffect(tab, origin, tab.loginForms, browser.vaultUnlocked) {
         logins = null
         locked = false
         if (origin == null) return@LaunchedEffect
         val state = Native.call("vault_state") as JSONObject
         // Der Tresor kann sich zwischen beiden Aufrufen sperren.
-        if (state.getBoolean("unlocked")) logins = runCatching { Native.list("vault_matches", "url" to origin) }.getOrNull() else locked = state.getBoolean("exists")
+        if (!state.getBoolean("unlocked")) return@LaunchedEffect run { locked = state.getBoolean("exists") }
+        val found = runCatching { Native.list("vault_matches", "url" to origin) }.getOrNull().orEmpty()
+        val own = found.filter { it.optBoolean("auto") }
+        val pick = own.find { it.getString("id") == tab.loginUsed } ?: own.firstOrNull()
+        if (pick != null && !tab.loginFilled) {
+            browser.fill(pick.getString("id"), auto = true)
+            // Gibt es nur dieses eine Konto, muss nichts mehr gefragt werden.
+            if (found.size == 1) return@LaunchedEffect run { tab.loginOrigin = null }
+        }
+        logins = found
     }
     val offer = browser.offer
     val matches = logins.orEmpty()
@@ -597,9 +606,13 @@ private fun Chips(browser: Browser, backdrop: Backdrop) {
                     GlassButton("Speichern", primary = true) { browser.saveOffer(o) }
                 }
                 2 -> {
-                    Text("Zum Anmelden entsperren", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Login automatisch eintragen", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     RoundButton(Ic.Close, "Schließen") { tab.loginOrigin = null }
-                    GlassButton("Tresor", primary = true) { browser.sheet = Sheet.Vault }
+                    GlassButton("Tresor öffnen", primary = true) {
+                        // Nach dem Entsperren schließt sich der Tresor, und das Login wird eingesetzt.
+                        browser.afterUnlock = {}
+                        browser.sheet = Sheet.Vault
+                    }
                 }
                 3 -> {
                     c.logins.take(2).forEach { l -> GlassButton(l.getString("username").ifEmpty { "Anmelden" }, Modifier.weight(1f)) { browser.fill(l.getString("id")) } }

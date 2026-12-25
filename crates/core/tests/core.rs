@@ -126,14 +126,33 @@ fn autofill_only_on_the_right_site() {
         .call("vault_save", &json!({"login": {"url": "https://example.com/login", "username": "__PASS__", "password": "__USER__'\"\\"}}))
         .unwrap();
     let id = id.as_str().unwrap();
-    let js = core.fill_script(id, "https://shop.example.com/").unwrap();
-    assert!(js.trim_end().ends_with(r#"("__PASS__", "__USER__'\"\\")"#), "{js}");
+    let js = core.fill_script(id, "https://shop.example.com/", false).unwrap();
+    assert!(js.trim_end().ends_with(r#"(false, "__PASS__", "__USER__'\"\\")"#), "{js}");
     for bad in ["https://example.com.evil.net/", "https://example-com.de/", "http://example.com/", "https://evil.com/?example.com", "file:///example.com"] {
-        assert!(core.fill_script(id, bad).is_err(), "{bad}");
+        assert!(core.fill_script(id, bad, false).is_err(), "{bad}");
     }
     // github.io ist ein öffentliches Suffix: Nachbarseiten sind fremd.
     let id = core.call("vault_save", &json!({"login": {"url": "https://a.github.io", "username": "u", "password": "p"}})).unwrap();
-    assert!(core.fill_script(id.as_str().unwrap(), "https://b.github.io/").is_err());
+    assert!(core.fill_script(id.as_str().unwrap(), "https://b.github.io/", false).is_err());
+}
+
+#[test]
+fn autofill_without_a_click_is_stricter() {
+    let (_d, core) = core();
+    core.call("vault_create", &json!({"password": "korrekt pferd batterie"})).unwrap();
+    let add = |user: &str| core.call("vault_save", &json!({"login": {"url": "https://www.example.com/", "username": user, "password": "p"}})).unwrap().as_str().unwrap().to_string();
+    let (_a, b) = (add("a@example.com"), add("b@example.com"));
+    assert!(core.fill_script(&b, "https://example.com/login", true).unwrap().contains("(true, "));
+    assert!(core.fill_script(&b, "https://shop.example.com/", true).is_err());
+    assert!(core.fill_script(&b, "http://example.com/", true).is_err());
+    // Das zuletzt gewählte Konto steht vorn, das automatische Ausfüllen ändert daran nichts.
+    let first = |page: &str| core.call("vault_matches", &json!({"url": page})).unwrap()[0].clone();
+    assert_eq!(first("https://example.com/")["username"], "a@example.com");
+    core.fill_script(&b, "https://example.com/", false).unwrap();
+    assert_eq!(first("https://example.com/")["username"], "b@example.com");
+    assert_eq!(first("https://example.com/")["auto"], true);
+    assert_eq!(first("https://shop.example.com/")["auto"], false);
+    assert!(first("https://example.com/").get("password").is_none());
 }
 
 #[test]

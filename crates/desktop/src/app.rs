@@ -988,7 +988,7 @@ impl App {
             }
             "fill" => {
                 // Tatsächliche Adresse der Webview prüfen, nicht die zuletzt gemeldete.
-                let script = core.fill_script(a["id"].as_str().unwrap_or(""), &v.url().map_err(err)?)?;
+                let script = core.fill_script(a["id"].as_str().unwrap_or(""), &v.url().map_err(err)?, a["auto"].as_bool() == Some(true))?;
                 v.evaluate_script(&script)
             }
             _ => return Err(format!("unknown method: host.{name}")),

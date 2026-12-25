@@ -47,6 +47,11 @@ class Tab(val id: Long, url: String = "", title: String = "") {
     var thumb by mutableStateOf<ImageBitmap?>(null)
     var page by mutableStateOf<Page?>(null)
     var loginOrigin by mutableStateOf<String?>(null)
+    /** Zählt gemeldete Login-Formulare; mehrstufige Anmeldungen melden sich auf derselben Seite mehrmals. */
+    var loginForms by mutableIntStateOf(0)
+    var loginFilled = false
+    /** Zuletzt eingesetztes Login; gilt auch, wenn das Passwort erst im zweiten Schritt dran ist. */
+    var loginUsed: String? = null
     var parent: Tab? = null
     var frozen: Bundle? = null
     var used = 0L
@@ -362,6 +367,8 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
     }
 
     fun onLoginForm(tab: Tab, origin: String) {
+        tab.loginFilled = false
+        tab.loginForms++
         tab.loginOrigin = origin
     }
 
@@ -397,13 +404,16 @@ class Browser(val activity: MainActivity, private val scope: CoroutineScope) {
         }
     }
 
-    fun fill(id: String) {
+    /** Setzt ein Login ein; mit [auto] ungefragt und nur in leere Felder auf genau der gespeicherten Seite. */
+    fun fill(id: String, auto: Boolean = false) {
         val page = current.page ?: return
         val url = page.committed ?: return
         // Das Skript läuft zeitversetzt; inzwischen könnte eine andere Seite geladen sein.
         val here = "location.protocol===${JSONObject.quote(Uri.parse(url).scheme + ":")}&&location.hostname===${JSONObject.quote(Uri.parse(url).host)}"
-        runCatching { page.evaluateJavascript("if($here){${Native.fillScript(id, url)}}", null) }.onFailure { toast(it.message ?: "Fehler") }
-        current.loginOrigin = null
+        runCatching { page.evaluateJavascript("if($here){${Native.fillScript(id, url, auto)}}", null) }.onFailure { if (!auto) toast(it.message ?: "Fehler") }
+        current.loginUsed = id
+        current.loginFilled = true
+        if (!auto) current.loginOrigin = null
     }
 
     fun showFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {

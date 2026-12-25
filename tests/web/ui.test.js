@@ -138,6 +138,41 @@ const mock = () => {
     await page.click('#key');
     await page.waitForFunction(() => !document.querySelector('#card.show'));
 
+    // Ausfüllen von selbst: offener Tresor trägt sofort ein; bei mehreren Konten bleibt die Auswahl stehen.
+    const fills = () => page.evaluate(() => window.calls.filter(c => c[0] === 'host.fill').map(c => c[1]));
+    const form = (logins, unlocked) => page.evaluate(([logins, unlocked]) => {
+        const tab = window.st.active, url = 'https://www.heise.de/login';
+        window.calls.length = 0; window.db.logins = logins; window.db.vault.unlocked = unlocked;
+        window.__event('document', { tab }); window.__event('login_form', { tab, url });
+    }, [logins, unlocked]);
+    const lena = { id: 'l', url: 'https://heise.de', username: 'lena@web.de', auto: true }, max = { id: 'm', url: 'https://heise.de', username: 'max', auto: true };
+    await form([lena], true);
+    await page.waitForTimeout(200);
+    assert.deepStrictEqual(await fills(), [{ id: 'l', auto: true }]);
+    assert.strictEqual(await page.locator('#card.show').count(), 0, 'ein Konto: keine Rückfrage');
+    await form([lena, max], true);
+    await page.waitForSelector('#card.show >> text=eingesetzt');
+    await page.click('#card >> text=max');
+    await page.waitForFunction(() => !document.querySelector('#card.show'));
+    assert.deepStrictEqual(await fills(), [{ id: 'l', auto: true }, { id: 'm' }]);
+    // Im zweiten Schritt der Anmeldung gilt das gewählte Konto weiter.
+    await form([lena, max], true);
+    await page.waitForSelector('#card.show >> text=eingesetzt');
+    assert.deepStrictEqual(await fills(), [{ id: 'm', auto: true }]);
+    // Nachbarseite derselben Domain: nur auf Klick.
+    await form([{ ...lena, auto: false }], true);
+    await page.waitForSelector('#card.show >> text=lena@web.de');
+    assert.deepStrictEqual(await fills(), []);
+    // Gesperrt: Karte erscheint, nach dem Öffnen wird eingetragen.
+    await form([lena], false);
+    await page.waitForSelector('#card.show >> text=Tresor öffnen');
+    assert.deepStrictEqual(await fills(), []);
+    await shot('11-gesperrt');
+    await page.locator('#card input').fill('langes passwort');
+    await page.click('#card >> text=Tresor öffnen');
+    await page.waitForFunction(() => !document.querySelector('#card.show'));
+    assert.deepStrictEqual(await fills(), [{ id: 'l', auto: true }]);
+
     // Neue Version: Karte, Fortschritt, Fehler, zweiter Versuch
     await page.evaluate(() => { window.newer = { version: '9.1.0', notes: 'Alles neu' }; return lookForUpdate(); });
     await page.waitForSelector('text=Oxide 9.1.0 ist da');

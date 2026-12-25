@@ -216,7 +216,16 @@ impl Core {
             "vault_change" => new_master(a, "new").and_then(|p| self.with_vault(|v, db| v.change_password(db, &text(a, "old"), &p))).map(ok),
             // Listen enthalten nie Passwörter; die gibt es nur einzeln über vault_get.
             "vault_list" => redacted(self.with_vault(|v, db| v.list(db))?),
-            "vault_matches" => redacted(self.with_vault(|v, db| v.matches(db, &text(a, "url")))?),
+            "vault_matches" => {
+                let page = text(a, "url");
+                let found = self.with_vault(|v, db| v.matches(db, &page))?;
+                let auto: Vec<bool> = found.iter().map(|l| Vault::same_host(l, &page)).collect();
+                let mut rows = redacted(found)?;
+                for (row, auto) in rows.as_array_mut().into_iter().flatten().zip(auto) {
+                    row["auto"] = auto.into();
+                }
+                Ok(rows)
+            }
             "vault_get" => Ok(json!(self.with_vault(|v, db| v.get(db, &text(a, "id")))?)),
             "vault_save" => {
                 let login = arg(a, "login")?;
@@ -266,15 +275,21 @@ impl Core {
         })
     }
 
-    /// Skript zum Ausfüllen eines Logins, sofern der Eintrag wirklich zur Seite gehört.
-    pub fn fill_script(&self, id: &str, page: &str) -> Result<String, String> {
+    /// Skript zum Ausfüllen eines Logins, sofern der Eintrag wirklich zur Seite gehört. `auto`: ohne
+    /// Klick des Nutzers; dann gelten strengere Regeln.
+    pub fn fill_script(&self, id: &str, page: &str, auto: bool) -> Result<String, String> {
         let db = self.db();
         let vault = self.vault();
         let matches = vault.matches(&db, page)?;
-        let l = matches.iter().find(|l| l.id == id).ok_or("wrong_site")?;
+        let l = matches.iter().find(|l| l.id == id).filter(|l| !auto || Vault::same_host(l, page)).ok_or("wrong_site")?;
+        if !auto {
+            // Nur eine Sortierhilfe; ausfüllen geht auch ohne.
+            let _ = vault.chosen(&db, id);
+        }
         // Benutzername zuletzt einsetzen, damit ein Passwort mit "__USER__" nichts verschiebt.
         let (head, tail) = FILL_JS.split_once("__USER__").expect("template");
         let tail = tail.replacen("__PASS__", &js(&l.password), 1);
+        let head = head.replacen("__AUTO__", if auto { "true" } else { "false" }, 1);
         Ok(format!("{head}{}{tail}", js(&l.username)))
     }
 }

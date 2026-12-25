@@ -45,21 +45,35 @@ $c = Page "return document.cookie+' '+localStorage.x"; Check 'Anmeldung noch da'
 $v = Ui "await send('vault_unlock',{password:'Regenbogen-47-Kiesel'}); return (await send('vault_matches',{url:'$login'})).map(l=>l.username).join()+' '+(await send('bookmarked',{url:'$login'}))"
 Check 'Passwort und Lesezeichen noch da' ($v -eq 'lena true') $v
 
+function Last { Get-Content -Encoding utf8 (Join-Path $Out 'results.txt') | Select-Object -Last 1 }
+# Ein Konto: Oxide trägt es ohne Klick ein und fragt nichts.
+Remove-Item -ErrorAction SilentlyContinue (Join-Path $Out 'results.txt')
+Ui "await host('go',{url:'http://localtest.me:8098/zwei'}); await new Promise(r=>setTimeout(r,900)); await host('go',{url:'$login'}); return 1" | Out-Null; Start-Sleep 3
+$r = Last; $k = Ui "return !!document.querySelector('#card.show')"
+Check 'Login von selbst eingetragen' ($r -like '*lena*geheim-1*' -and $k -eq 'false') "$r Karte: $k"; (Screen 'automatisch').Dispose()
+# Gesperrter Tresor: Karte erscheint trotzdem, nach dem Oeffnen wird eingetragen.
+Remove-Item -ErrorAction SilentlyContinue (Join-Path $Out 'results.txt')
+Ui "await send('vault_lock'); await host('go',{url:'http://localtest.me:8098/zwei'}); await new Promise(r=>setTimeout(r,900)); await host('go',{url:'$login'}); return 1" | Out-Null; Start-Sleep 2
+(Screen 'gesperrt').Dispose()
+$k = Ui "const p=document.querySelector('#card.show input'); if(!p) return 'keine Karte'; p.value='Regenbogen-47-Kiesel'; document.querySelector('#card .pri').click(); await new Promise(r=>setTimeout(r,3000)); return 'Karte da'"
+$r = Last; Check 'Nach dem Oeffnen eingetragen' ($k -eq 'Karte da' -and $r -like '*lena*geheim-1*') "$k $r"
+# Zwei Konten: Auswahl bleibt stehen.
+Ui "await send('vault_store',{url:'$login',username:'max',password:'geheim-m'}); return 1" | Out-Null
 $n = Ui "let n=0; for(let i=0;i<12;i++){ await host('go',{url:'http://localtest.me:8098/zwei'}); await new Promise(r=>setTimeout(r,350)); await host('go',{url:'$login'}); await new Promise(r=>setTimeout(r,1100)); n+=card?.kind==='fill'&&document.querySelector('#card').classList.contains('show') } return n"
 Check 'Karte bei jedem Laden' ($n -eq '12') "$n von 12"
-$p = (Ui "const r=document.querySelector('#card').getBoundingClientRect(), w=document.querySelector('#card .row').getBoundingClientRect(), k=devicePixelRatio; return [screenX*k+(r.x+7)*k, screenY*k+(r.y+r.height/2)*k, screenX*k+(w.x+w.width/2)*k, screenY*k+(w.y+w.height/2)*k].map(Math.round).join()").Split(',')
+$p = (Ui "const r=document.querySelector('#card').getBoundingClientRect(), w=[...document.querySelectorAll('#card .row')].find(r=>r.textContent.includes('max')).getBoundingClientRect(), k=devicePixelRatio; return [screenX*k+(r.x+7)*k, screenY*k+(r.y+r.height/2)*k, screenX*k+(w.x+w.width/2)*k, screenY*k+(w.y+w.height/2)*k].map(Math.round).join()").Split(',')
 $px = (Screen 'karte').GetPixel([int]$p[0], [int]$p[1])
 Check 'Karte steht sichtbar ueber der Seite' ($px.R -eq 27 -and $px.G -eq 23 -and $px.B -eq 40) $px
 [M]::SetCursorPos([int]$p[2], [int]$p[3]) | Out-Null; Start-Sleep -Milliseconds 300; [M]::mouse_event(2, 0, 0, 0, 0); [M]::mouse_event(4, 0, 0, 0, 0); Start-Sleep 2
-$r = Get-Content -Encoding utf8 (Join-Path $Out 'results.txt') | Select-Object -Last 1
-Check 'Klick auf die Karte fuellt aus' ($r -like '*lena*geheim-1*') $r
+$r = Last
+Check 'Klick auf die Karte fuellt aus' ($r -like '*max*geheim-m*') $r
 Page "const f=document.forms[0]; f.user.value='neu'; f.querySelector('[type=password]').value='geheim-2'; f.action='/zwei'; f.requestSubmit(); return 'abgeschickt'"
 Start-Sleep 3
 $s = Ui "return current().url.split('?')[0]+' '+document.querySelector('#card.show .top div')?.textContent"
 Check 'Speichern-Frage ueberlebt die Weiterleitung' ($s -like '*/zwei Passwort speichern*') $s
 (Screen 'speichern').Dispose()
 Ui "document.querySelector('#card .pri').click(); return 1" | Out-Null; Start-Sleep 1; (Screen 'hinweis').Dispose()
-$v = Ui "return (await send('vault_matches',{url:'$login'})).map(l=>l.username).sort().join()"; Check 'Gespeichert' ($v -eq 'lena,neu') $v
+$v = Ui "return (await send('vault_matches',{url:'$login'})).map(l=>l.username).sort().join()"; Check 'Gespeichert' ($v -eq 'lena,max,neu') $v
 # Aktualisieren aus dem Browser heraus: der Testserver spielt GitHub und bietet dieselbe Datei als 99.0.0 an.
 $next = [IO.File]::ReadAllBytes((Resolve-Path $New).Path) + [Text.Encoding]::ASCII.GetBytes('neu')
 [IO.File]::WriteAllBytes((Join-Path $Out 'Oxide.exe'), $next)

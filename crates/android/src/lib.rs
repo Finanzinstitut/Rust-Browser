@@ -156,9 +156,9 @@ pub extern "system" fn Java_dev_oxide_browser_Native_formsScript<'a>(env: JNIEnv
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_oxide_browser_Native_rawFill<'a>(mut env: JNIEnv<'a>, _: JClass, id: JString, page: JString) -> JString<'a> {
+pub extern "system" fn Java_dev_oxide_browser_Native_rawFill<'a>(mut env: JNIEnv<'a>, _: JClass, id: JString, page: JString, auto: jboolean) -> JString<'a> {
     let (id, page) = (text(&mut env, &id), text(&mut env, &page));
-    let r = envelope(|| Ok(core()?.fill_script(&id, &page)?.into()));
+    let r = envelope(|| Ok(core()?.fill_script(&id, &page, auto != 0)?.into()));
     out(&env, &r)
 }
 

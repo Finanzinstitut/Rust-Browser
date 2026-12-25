@@ -2063,7 +2063,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "oxide-android"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "jni",
  "oxide-core",
@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "oxide-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "adblock",
  "argon2",
@@ -2095,7 +2095,7 @@ dependencies = [
 
 [[package]]
 name = "oxide-desktop"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arboard",
  "base64 0.22.1",

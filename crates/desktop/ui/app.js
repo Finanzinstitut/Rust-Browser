@@ -238,6 +238,8 @@ const closeBar = () => infobar(null);
 // ---------- Karte über der Seite (Anmelden, Passwort speichern) ----------
 /** Tab → sein Login-Formular: { url, closed, filled } */
 const forms = new Map();
+/** Tab → zuletzt eingesetztes Login; fragt eine Seite das Passwort erst im zweiten Schritt ab, gilt dasselbe Konto. */
+const used = new Map();
 let card = null; // { kind, tab, url }
 let covered = false; // Eine Ebene verdeckt die Seite; dann braucht nichts zu schweben.
 /** Meldet dem Host, welche Flächen über der Seite stehen bleiben sollen. */
@@ -283,7 +285,7 @@ async function offerSave(data) {
         h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: closeCard }, 'Nicht jetzt'), h('button', { class: 'btn pri', onclick: attempt(save) }, 'Speichern')));
 }
 let asked = 0;
-/** Bietet für das Formular im aktiven Tab passende Logins an. Liefert, ob es etwas anzubieten gab. */
+/** Setzt für das Formular im aktiven Tab das passende Login ein und bietet weitere an. Liefert, ob es etwas anzubieten gab. */
 async function offerFill(force) {
     const tab = state.active, f = forms.get(tab), run = ++asked;
     if (!f) { $('#key').classList.remove('hit'); return false; }
@@ -295,21 +297,30 @@ async function offerFill(force) {
     if (!any) { if (card?.kind === 'fill') closeCard(); return false; }
     // Ein noch offenes „Speichern?“ für dieselbe Seite hat Vorrang.
     if (!force && (f.closed || card?.kind === 'update' || (card?.kind === 'save' && hostOf(card.url) === hostOf(f.url)))) return true;
+    const pick = logins.find(l => l.auto && l.id === used.get(tab)) ?? logins.find(l => l.auto);
+    if (pick && !f.filled) {
+        f.filled = true;
+        try { await host('fill', { id: pick.id, auto: true }); used.set(tab, pick.id); f.used = pick.id; } catch { /* Seite schon gewechselt */ }
+        if (state.active !== tab || forms.get(tab) !== f) return true;
+        // Gibt es nur dieses eine Konto, muss nichts mehr gefragt werden.
+        if (logins.length === 1) { f.closed = true; if (card?.kind === 'fill') closeCard(); return true; }
+    }
     const me = { kind: 'fill', tab, url: f.url }, title = 'Anmelden bei ' + hostOf(f.url);
     if (!st.unlocked) {
         const [box, pw] = pwField('Master-Passwort');
         const msg = h('p', { class: 'err' });
         const unlock = async () => {
-            try { await send('vault_unlock', { password: pw.value }); offerFill(true); } catch (e) { msg.textContent = say(e); floats(); }
+            try { await send('vault_unlock', { password: pw.value }); if (!(await offerFill(true))) toast('Für diese Seite ist kein Passwort gespeichert'); } catch (e) { msg.textContent = say(e); floats(); }
         };
         pw.addEventListener('keydown', e => { if (e.key === 'Enter') unlock(); });
-        showCard(me, title, h('p', {}, 'Dein Tresor ist gesperrt.'), box, msg, h('div', { class: 'acts' }, h('button', { class: 'btn pri', onclick: unlock }, 'Entsperren')));
+        showCard(me, title, h('p', {}, 'Öffne deinen Tresor, dann trägt Oxide dein Login ein.'), box, msg, h('div', { class: 'acts' }, h('button', { class: 'btn pri', onclick: unlock }, 'Tresor öffnen')));
         return true;
     }
-    showCard(me, title, logins.slice(0, 6).map(l => login(l.username, hostOf(l.url) + ' · ••••••••', async () => {
+    showCard(me, title, logins.slice(0, 6).map(l => login(l.username, hostOf(l.url) + (l.id === f.used ? ' · eingesetzt' : ' · ••••••••'), async () => {
         try {
             await host('fill', { id: l.id });
             f.closed = f.filled = true;
+            used.set(tab, f.used = l.id);
             closeCard();
             host('focus_page');
         } catch (e) {
@@ -915,7 +926,9 @@ function applyTheme() {
 }
 light.onchange = applyTheme;
 let first = true;
+let touch = () => {};
 window.__event = async (type, data) => {
+    touch();
     if (type === 'state') {
         const other = data.active !== state.active;
         const switched = other || (data.tabs.find(t => t.id === data.active)?.url !== current().url);
@@ -925,7 +938,7 @@ window.__event = async (type, data) => {
         if (switched && view && !first) closeOverlay();
         render();
         first = false;
-        for (const id of forms.keys()) if (!data.tabs.some(t => t.id === id)) forms.delete(id);
+        for (const id of forms.keys()) if (!data.tabs.some(t => t.id === id)) { forms.delete(id); used.delete(id); }
         if (other) {
             if (card?.kind === 'fill') closeCard();
             offerFill();
@@ -949,7 +962,7 @@ window.__event = async (type, data) => {
     } else if (type === 'login_form') {
         const f = forms.get(data.tab);
         if (!f) forms.set(data.tab, { url: data.url });
-        else if (!data.field) Object.assign(f, { url: data.url, closed: false });
+        else if (!data.field) Object.assign(f, { url: data.url, closed: false, filled: false });
         else if (!f.filled) f.closed = false;
         if (data.tab === state.active && !view && !(data.field && card)) offerFill();
     }
@@ -969,9 +982,9 @@ window.__event = async (type, data) => {
     const look = () => lookForUpdate().catch(() => {});
     setTimeout(look, 4000);
     setInterval(look, 3 * 3600e3);
-    // Tresor nach fünf Minuten ohne Eingabe sperren.
+    // Tresor nach einer Viertelstunde ohne Bedienung sperren; auch Surfen zählt als Bedienung.
     let idle;
-    const touch = () => { clearTimeout(idle); idle = setTimeout(() => send('vault_lock'), 5 * 60e3); };
+    touch = () => { clearTimeout(idle); idle = setTimeout(() => send('vault_lock'), 15 * 60e3); };
     ['mousemove', 'keydown'].forEach(n => addEventListener(n, touch));
     touch();
 })();

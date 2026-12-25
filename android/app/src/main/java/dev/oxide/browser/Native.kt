@@ -34,7 +34,7 @@ object Native {
 
     private external fun open(dir: String): String
     private external fun rawCall(method: String, args: String): String
-    private external fun rawFill(id: String, page: String): String
+    private external fun rawFill(id: String, page: String, auto: Boolean): String
     private external fun rawImport(fd: Int): String
 
     /** Siehe `check` in crates/android/src/lib.rs für das Antwortformat. */
@@ -61,7 +61,7 @@ object Native {
 
     suspend fun list(method: String, vararg args: Pair<String, Any?>): List<JSONObject> = (call(method, *args) as JSONArray).objects()
 
-    fun fillScript(id: String, page: String): String = unwrap(rawFill(id, page)) as String
+    fun fillScript(id: String, page: String, auto: Boolean): String = unwrap(rawFill(id, page, auto)) as String
 
     suspend fun import(context: Context, uri: Uri): JSONObject = withContext(Dispatchers.IO) {
         val fd = context.contentResolver.openFileDescriptor(uri, "r") ?: throw CoreError("nothing_found")

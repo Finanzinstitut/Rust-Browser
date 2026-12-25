@@ -35,6 +35,9 @@ pub struct Login {
     pub note: String,
     #[serde(default)]
     pub updated: i64,
+    /// Zuletzt vom Nutzer zum Anmelden gewählt.
+    #[serde(default)]
+    pub used: i64,
 }
 
 impl Login {
@@ -279,18 +282,30 @@ impl Vault {
     }
 
     pub fn save(&self, db: &Connection, mut login: Login) -> Result<String, String> {
-        let key = self.key()?;
+        self.key()?;
         if login.id.is_empty() {
             let mut id = [0u8; 16];
             OsRng.fill_bytes(&mut id);
             login.id = BASE64_URL_SAFE_NO_PAD.encode(id);
         }
         login.updated = crate::store::now();
-        let id = login.id.clone();
-        let plain = Zeroizing::new(serde_json::to_vec(&login).map_err(err)?);
+        self.write(db, &login)?;
+        Ok(login.id.clone())
+    }
+
+    /// Merkt sich die Wahl; bei mehreren Konten kommt dieses beim nächsten Mal zuerst.
+    pub fn chosen(&self, db: &Connection, id: &str) -> Result<(), String> {
+        let mut login = self.get(db, id)?;
+        login.used = crate::store::now();
+        self.write(db, &login)
+    }
+
+    fn write(&self, db: &Connection, login: &Login) -> Result<(), String> {
+        let (key, id) = (self.key()?, &login.id);
+        let plain = Zeroizing::new(serde_json::to_vec(login).map_err(err)?);
         let data = seal(key, id.as_bytes(), &plain)?;
         db.execute("INSERT OR REPLACE INTO vault(id,data) VALUES(?,?)", params![id, data]).map_err(err)?;
-        Ok(id)
+        Ok(())
     }
 
     /// Fügt Logins hinzu; gleiche Seite + gleicher Benutzer aktualisiert das Passwort. Stehen in
@@ -360,9 +375,17 @@ impl Vault {
             .collect();
         found.sort_by_key(|l| {
             let o = origin(&l.url);
-            (o.as_ref().map(|o| &o.0) != Some(&here.0), o.as_ref() != Some(&here))
+            (o.as_ref().map(|o| &o.0) != Some(&here.0), o.as_ref() != Some(&here), std::cmp::Reverse(l.used))
         });
         Ok(found)
+    }
+
+    /// Ungefragt ausgefüllt wird nur auf genau der gespeicherten Adresse (mit oder ohne „www.“);
+    /// Nachbarseiten derselben Domain brauchen einen Klick.
+    pub fn same_host(login: &Login, page: &str) -> bool {
+        let bare = |url: &str| host(url).map(|h| h.strip_prefix("www.").unwrap_or(&h).to_string());
+        let here = bare(page);
+        here.is_some() && bare(&login.url) == here
     }
 
     /// Schwache und für mehrere Dienste verwendete Passwörter.

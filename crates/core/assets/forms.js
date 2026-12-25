@@ -1,5 +1,5 @@
 // Erkennt Login-Formulare und füllt sie auf Zuruf des Hosts aus. `__oxform(msg)` meldet Ereignisse.
-// Zugangsdaten gelangen nur nach ausdrücklicher Auswahl durch den Nutzer hierher.
+// Zugangsdaten gelangen nur über den Host hierher: bei offenem Tresor auf genau der gespeicherten Seite, sonst nach Auswahl.
 const visible = e => e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;
 const userSel = 'input[autocomplete~="username"],input[type="email"],input[type="text"],input[type="tel"],input:not([type])';
 const findLogin = () => {
@@ -10,12 +10,17 @@ const findLogin = () => {
     if (pw) {
         user = candidates.filter(e => e.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING).pop() ?? null;
     } else {
-        user = candidates.find(e => /username|email/.test(e.autocomplete) || /user|login|e-?mail/i.test(e.name + e.id)) ?? null;
+        user = candidates.find(e => e.type === 'email' || /username|email/.test(e.autocomplete) || /user|login|e-?mail|benutzer|kennung|account/i.test(e.name + e.id + e.placeholder + (e.ariaLabel ?? ''))) ?? null;
     }
     return { pw, user };
 };
 // '' = kein Formular, 'user' = nur Benutzername (mehrstufige Anmeldung), 'pw' = mit Passwort
-const kind = ({ pw, user }) => (pw ? 'pw' : user && /username/.test(user.autocomplete) ? 'user' : '');
+// Ein einzelnes E-Mail-Feld kann auch ein Newsletter sein; es zählt nur auf Anmeldeseiten.
+const signin = user => {
+    const text = [location.hostname, location.pathname, user.form?.getAttribute('action'), user.form?.id, user.form?.className].join(' ');
+    return /log-?in|sign-?in|anmeld|auth|sso|account|konto|identif/i.test(text) && !/regist|sign-?up|newsletter|subscri/i.test(text);
+};
+const kind = ({ pw, user }) => (pw ? 'pw' : user && (/username/.test(user.autocomplete) || signin(user)) ? 'user' : '');
 let reported = '';
 const report = () => {
     const now = kind(findLogin());

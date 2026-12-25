@@ -178,6 +178,7 @@ class Page(context: Context, private val browser: Browser, private val tab: Tab,
                 }
                 // Nur das oberste Dokument darf den Tresor ansprechen; `origin` stammt von WebView, nicht von der Seite.
                 "login" -> if (isMain) browser.onLoginForm(tab, origin.toString())
+                "field" -> if (isMain && !tab.loginFilled) tab.loginOrigin = origin.toString()
                 "submit" -> if (isMain) browser.onLoginSubmit(tab, origin.toString(), m.optString("u"), m.optString("p"))
             }
         }
