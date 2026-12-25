@@ -1,0 +1,33 @@
+name: Servo erproben
+on:
+  push:
+    paths: [".github/workflows/servo.yml", "tests/device/servo.ps1"]
+permissions:
+  contents: read
+jobs:
+  seiten:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        teil:
+          - { n: video, s: "youtube|https://www.youtube.com|40,video|https://www.youtube.com/watch?v=aqz-KE-bpKQ|50,twitch|https://www.twitch.tv|40" }
+          - { n: konto, s: "google|https://www.google.com/search?q=wetter|30,anmelden|https://accounts.google.com|40,gmail|https://mail.google.com|40,github|https://github.com/login|30" }
+          - { n: lesen, s: "wikipedia|https://de.wikipedia.org/wiki/Rust_(Programmiersprache)|30,heise|https://www.heise.de|40,amazon|https://www.amazon.de|40,discord|https://discord.com/login|40" }
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release view -R servo/servo --json tagName,assets -q '.tagName, .assets[].name'
+          gh release download -R servo/servo -p '*x86_64*windows*' -D dl
+          Get-ChildItem dl | Format-Table Name, Length
+          Get-ChildItem dl -Filter *.zip | ForEach-Object { Expand-Archive $_ -DestinationPath servo }
+          Get-ChildItem dl -Filter *.tar.gz | ForEach-Object { New-Item -Force -ItemType Directory servo | Out-Null; tar xzf $_ -C servo }
+          $exe = Get-ChildItem servo -Recurse -Filter servo*.exe | Select-Object -First 1 -Expand FullName
+          "Programm: $exe"
+          ./tests/device/servo.ps1 $exe bilder ('${{ matrix.teil.s }}'.Split(',')) 2>&1 | Tee-Object bericht.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "servo-${{ matrix.teil.n }}", path: "bilder\nbericht.txt" }
