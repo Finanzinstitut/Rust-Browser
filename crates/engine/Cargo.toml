@@ -1,0 +1,8 @@
+# Die eigene Engine von Oxide: liest, gestaltet und zeichnet Webseiten. Mit Absicht ohne Abhängigkeiten.
+[package]
+name = "oxide-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
