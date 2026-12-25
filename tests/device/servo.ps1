@@ -5,7 +5,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $i = 0
 foreach ($p in $Pages) {
     $name, $url, $wait = $p.Split('|')
-    $app = Start-Process $Exe -ArgumentList '--window-size', '1000x640', $url -PassThru -RedirectStandardError "$Out\$name.err.txt" -RedirectStandardOutput "$Out\$name.out.txt"
+    $app = Start-Process $Exe -ArgumentList '--enable-experimental-web-platform-features', '--window-size', '1000x640', $url -PassThru -RedirectStandardError "$Out\$name.err.txt" -RedirectStandardOutput "$Out\$name.out.txt"
     foreach ($s in 1..2) {
         Start-Sleep ([int]$wait / 2)
         $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $img = New-Object Drawing.Bitmap $b.Width, $b.Height
