@@ -30,7 +30,8 @@ Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" | Where-Object
 try { (Invoke-WebRequest -TimeoutSec 5 http://127.0.0.1:9333/json).Content } catch { "Kein Zugang: $_" }
 Ui "await new Promise(r=>setTimeout(r,2500)); await send('vault_create',{password:'Regenbogen-47-Kiesel'}); await send('vault_store',{url:'$login',username:'lena',password:'geheim-1'}); await send('bookmark_toggle',{url:'$login',title:'Merken'}); await host('go',{url:'$login'}); return 'angelegt'"
 if ($LASTEXITCODE) { 'Keine Verbindung zur Webview'; Stop-Process -Id $server.Id; exit 1 }
-Page "document.cookie='sitzung=bleibt;max-age=999999;path=/'; localStorage.x='auch'; return document.cookie"
+Start-Sleep 3
+Page "for (let i=0;i<60&&document.readyState!=='complete';i++) await new Promise(r=>setTimeout(r,250)); document.cookie='sitzung=bleibt;max-age=999999;path=/'; localStorage.x='auch'; return document.cookie"
 Start-Sleep 3
 
 $setup = Start-Process (Resolve-Path $New).Path -ArgumentList '--install' -PassThru
@@ -59,7 +60,7 @@ $k = Ui "const p=document.querySelector('#card.show input'); if(!p) return 'kein
 $r = Last; Check 'Nach dem Oeffnen eingetragen' ($k -eq 'Karte da' -and $r -like '*lena*geheim-1*') "$k $r"
 # Zwei Konten: Auswahl bleibt stehen.
 Ui "await send('vault_store',{url:'$login',username:'max',password:'geheim-m'}); return 1" | Out-Null
-$n = Ui "let n=0; for(let i=0;i<12;i++){ await host('go',{url:'http://localtest.me:8098/zwei'}); await new Promise(r=>setTimeout(r,350)); await host('go',{url:'$login'}); await new Promise(r=>setTimeout(r,1100)); n+=card?.kind==='fill'&&document.querySelector('#card').classList.contains('show') } return n"
+$n = Ui "const ok=()=>card?.kind==='fill'&&document.querySelector('#card').classList.contains('show'); let n=0; for(let i=0;i<12;i++){ await host('go',{url:'http://localtest.me:8098/zwei'}); await new Promise(r=>setTimeout(r,350)); await host('go',{url:'$login'}); await new Promise(r=>setTimeout(r,600)); for(let k=0;k<20&&!ok();k++) await new Promise(r=>setTimeout(r,120)); n+=ok() } return n"
 Check 'Karte bei jedem Laden' ($n -eq '12') "$n von 12"
 $p = (Ui "const r=document.querySelector('#card').getBoundingClientRect(), w=[...document.querySelectorAll('#card .row')].find(r=>r.textContent.includes('max')).getBoundingClientRect(), k=devicePixelRatio; return [screenX*k+(r.x+7)*k, screenY*k+(r.y+r.height/2)*k, screenX*k+(w.x+w.width/2)*k, screenY*k+(w.y+w.height/2)*k].map(Math.round).join()").Split(',')
 $px = (Screen 'karte').GetPixel([int]$p[0], [int]$p[1])

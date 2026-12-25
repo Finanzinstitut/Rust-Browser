@@ -26,7 +26,8 @@ $login = 'http://localtest.me:8098/login'; $dir = "$env:LOCALAPPDATA\Programs\Ox
 # Bisherige Ausgabe mit Daten füllen
 Start-Process (Resolve-Path $Old).Path -ArgumentList '--install'; Start-Sleep 12
 Ui "await new Promise(r=>setTimeout(r,2500)); await send('vault_create',{password:'Regenbogen-47-Kiesel'}); await send('vault_store',{url:'$login',username:'lena',password:'geheim-1'}); await host('go',{url:'$login'}); return 'angelegt'"
-Page "document.cookie='sitzung=bleibt;max-age=999999;path=/'; return document.cookie"
+Start-Sleep 3
+Page "for (let i=0;i<60&&document.readyState!=='complete';i++) await new Promise(r=>setTimeout(r,250)); document.cookie='sitzung=bleibt;max-age=999999;path=/'; return document.cookie"
 Start-Sleep 3
 $app = Get-Process Oxide -ErrorAction SilentlyContinue | Where-Object MainWindowHandle | Select-Object -First 1
 
