@@ -213,8 +213,6 @@ impl WebViewDelegate for Delegate {
         match status {
             _ if self.is_ui() => {}
             LoadStatus::Started => {
-                // Der Klick, der hierher führte, gilt nicht für die neue Seite.
-                self.shared.touched.set(None);
                 self.shared.send(Event::Url(id, url));
                 self.shared.send(Event::Loading(id, true));
             }
@@ -285,6 +283,11 @@ impl WebViewDelegate for Delegate {
             self.shared.tasks.borrow_mut().push(Task::Download { url, referrer: web.url() });
             return;
         }
+        // Der Klick, der wegführt, gilt nicht mehr für die nächste Seite.
+        if self.shared.touched.get().is_some_and(|t| t.0 == self.id.get()) {
+            self.shared.touched.set(None);
+        }
+        log(|| format!("Wechsel zu {url}"));
         self.prepare(url.as_str());
         request.allow();
     }

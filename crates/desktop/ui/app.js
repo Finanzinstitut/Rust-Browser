@@ -65,11 +65,14 @@ if (navigator.userAgent.includes('Servo')) {
     new MutationObserver(soon).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'disabled'] });
     addEventListener('transitionend', soon);
 }
+let iconNo = 0;
 const icon = n => {
     const ns = 'http://www.w3.org/2000/svg';
     const s = document.createElementNS(ns, 'svg');
     s.setAttribute('viewBox', '0 0 24 24');
     s.setAttribute('class', 'ic');
+    // Gleiche Bilder teilt sich Servo; verschwindet eines davon, sind sonst alle weg.
+    s.setAttribute('data-n', ++iconNo);
     const p = document.createElementNS(ns, 'path');
     p.setAttribute('d', paths[n]);
     s.append(p);

@@ -981,6 +981,8 @@ impl App {
                 v.zoom(t.zoom)
             }
             "find" => {
+                #[cfg(servo)]
+                let _ = v.evaluate_script(include_str!("../ui/find.js"));
                 let fresh = if a["fresh"].as_bool() == Some(true) { "getSelection().removeAllRanges();" } else { "" };
                 v.evaluate_script(&format!("{fresh}window.find({}, false, {}, true)", json!(a["text"].as_str().unwrap_or("")), a["back"].as_bool().unwrap_or(false)))
             }

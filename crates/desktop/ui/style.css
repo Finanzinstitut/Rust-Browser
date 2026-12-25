@@ -124,7 +124,7 @@ input::placeholder { color: var(--faint); }
 @keyframes shake { 20%, 60% { transform: translateX(-9px); } 40%, 80% { transform: translateX(9px); } }
 .meter { height: 5px; border-radius: 3px; background: var(--glass2); overflow: hidden; } .meter i { display: block; height: 100%; border-radius: 3px; transition: width .5s var(--spring), background .3s; }
 .switch { width: 46px; height: 28px; border-radius: 14px; background: var(--glass2); border: 1px solid var(--line); position: relative; flex: none; transition: background .25s; } .switch::after { content: ""; position: absolute; left: 3px; top: 3px; width: 20px; height: 20px; border-radius: 10px; background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.3); transition: transform .5s var(--spring), width .2s; } .switch.on { background: var(--ok); } .switch.on::after { transform: translateX(18px); } .switch:active::after { width: 25px; }
-select { height: 36px; border-radius: 12px; padding: 0 12px; background: var(--glass2); border: 1px solid var(--line); } select option { background: var(--solid); color: var(--fg); }
+select { height: 36px; border-radius: 12px; padding: 0 12px; background: var(--glass2); border: 1px solid var(--line); } select { line-height: 34px; } select option { background: var(--solid); color: var(--fg); }
 
 /* --- Palette --- */
 .palette { width: min(720px, 100%); } .palette .q { display: flex; align-items: center; gap: 13px; height: 62px; padding: 0 22px; font-size: 18px; flex: none; } .palette input { flex: 1; min-width: 0; height: 100%; user-select: text; } .palette input:focus-visible { box-shadow: none; } .palette .pbody:not(:empty) { border-top: 1px solid var(--line); padding-top: 9px; }
