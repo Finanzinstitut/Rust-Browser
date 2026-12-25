@@ -56,6 +56,9 @@ jobs:
         run: |
           v=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if gh release view "$v" > /dev/null 2>&1; then echo "$v gibt es schon"; exit 0; fi
+          # GitHub lässt dieses Token nur den neuesten Stand eines Zweigs veröffentlichen, wenn sich Abläufe geändert haben.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" -q .sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then echo "Ein neuerer Stand übernimmt $v"; exit 0; fi
           cp fertig/target/release/oxide.exe Oxide.exe
           gh release create "$v" Oxide.exe --target "$GITHUB_SHA" --title "Oxide ${v#v}" --notes-file NEUES.md
 

@@ -68,7 +68,7 @@ tap .4 130 3; shot ausgefuellt
 # Nach einem Neustart ist der Tresor zu: Angebot erscheint trotzdem, nach dem Öffnen wird eingetragen
 echo '"--- Neustart"' >> results.txt
 adb shell am force-stop $app; adb shell am start -a android.intent.action.VIEW -d http://localtest.me:8098/login $app >/dev/null; wait_ 8; shot gesperrt
-tap .8 130 3; secure oeffnen; top .4 278 1; adb shell input text Testpasswort9; adb shell input keyevent ENTER; wait_ 6; shot entsperrt_ausgefuellt
+tap .8 130 3; secure oeffnen; top .4 186 1; adb shell input text Testpasswort9; adb shell input keyevent ENTER; wait_ 6; shot entsperrt_ausgefuellt
 sed -n '/Neustart/,$p' results.txt | grep -q ausgefuellt && echo "OK     nach dem Entsperren eingetragen" || echo "FEHLER nach dem Entsperren nichts eingetragen"
 # --- Hell, quer, Leiste versetzen
 adb shell input swipe $((W/2)) $((H-54*D/160)) $((W/2)) $((H-54*D/160)) 600; adb shell input motionevent DOWN $((W/2)) $((H-54*D/160)); wait_ .8

@@ -606,7 +606,7 @@ private fun Chips(browser: Browser, backdrop: Backdrop) {
                     GlassButton("Speichern", primary = true) { browser.saveOffer(o) }
                 }
                 2 -> {
-                    Text("Login automatisch eintragen", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Login eintragen", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     RoundButton(Ic.Close, "Schließen") { tab.loginOrigin = null }
                     GlassButton("Tresor öffnen", primary = true) {
                         // Nach dem Entsperren schließt sich der Tresor, und das Login wird eingesetzt.
