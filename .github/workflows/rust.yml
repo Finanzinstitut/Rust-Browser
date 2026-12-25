@@ -9,7 +9,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   windows:
-    runs-on: windows-latest
+    # Visual Studio 2026 (windows-latest) verlangt ein neueres Clang, als Servo 0.9 zulässt.
+    runs-on: windows-2022
     timeout-minutes: 240
     env:
       CARGO_TARGET_DIR: C:\t
@@ -21,8 +22,8 @@ jobs:
           path: |
             ~/.cargo/registry
             C:\t
-          key: rust-win-${{ hashFiles('crates/rust/Cargo.lock') }}-${{ github.run_id }}
-          restore-keys: rust-win-
+          key: rust-w22-${{ hashFiles('crates/rust/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: rust-w22-
       - name: GStreamer
         shell: pwsh
         run: |
@@ -50,7 +51,7 @@ jobs:
           path: |
             ~/.cargo/registry
             C:\t
-          key: rust-win-${{ hashFiles('crates/rust/Cargo.lock') }}-${{ github.run_id }}
+          key: rust-w22-${{ hashFiles('crates/rust/Cargo.lock') }}-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         with:
           name: rust-roh

@@ -849,8 +849,23 @@ const keymap = e => {
     if (e.shiftKey && k === 'o') return 'bookmarks';
     return { t: 'new_tab', w: 'close_tab', l: 'address', k: 'address', f: 'find', d: 'star', h: 'history', j: 'downloads', r: 'reload', p: 'print', '+': 'zoom_in', '=': 'zoom_in', '-': 'zoom_out', 0: 'zoom_reset' }[k];
 };
+let early = '';
 addEventListener('keydown', e => {
     const a = keymap(e);
+    // Auf der Startseite einfach lostippen.
+    if (!a && !view && !barKind && isStart() && e.key.length === 1 && e.key.trim() && !e.ctrlKey && !e.altKey && !e.metaKey && !e.target.closest('input, textarea')) {
+        early += e.key;
+        e.preventDefault();
+        if (early.length === 1) {
+            openView('palette', early).then(() => {
+                const input = $('#sheet input');
+                if (input && early.length > 1) { input.value = early; input.dispatchEvent(new Event('input')); }
+                input?.setSelectionRange(input.value.length, input.value.length);
+                early = '';
+            });
+        }
+        return;
+    }
     if (!a) return;
     e.preventDefault();
     actions[a]();

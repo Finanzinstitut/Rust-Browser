@@ -78,7 +78,8 @@ struct Shared {
     controls: RefCell<Vec<(u64, EmbedderControlId, EmbedderControl)>>,
     next: Cell<u64>,
     /// Letzter Klick oder Tastendruck: Nur kurz danach gilt ein neues Fenster als gewollt.
-    touched: Cell<Instant>,
+    /// Letzter Klick oder Tastendruck und die Seite, der er galt; nur sie darf danach ein Fenster öffnen.
+    touched: Cell<Option<(u32, Instant)>>,
     cursor: Cell<Cursor>,
     cookies: Keeper,
 }
@@ -212,6 +213,8 @@ impl WebViewDelegate for Delegate {
         match status {
             _ if self.is_ui() => {}
             LoadStatus::Started => {
+                // Der Klick, der hierher führte, gilt nicht für die neue Seite.
+                self.shared.touched.set(None);
                 self.shared.send(Event::Url(id, url));
                 self.shared.send(Event::Loading(id, true));
             }
@@ -288,7 +291,7 @@ impl WebViewDelegate for Delegate {
 
     fn request_create_new(&self, _: servo::WebView, request: CreateNewWebViewRequest) {
         let guard = self.shared.core.call("settings", &json!({})).ok().and_then(|s| s["popups"].as_bool()).unwrap_or(true);
-        if self.is_ui() || (guard && self.shared.touched.get().elapsed() > Duration::from_millis(1200)) {
+        if self.is_ui() || (guard && !self.shared.touched.get().is_some_and(|(id, at)| id == self.id.get() && at.elapsed() < Duration::from_millis(1200))) {
             self.shared.send(Event::Blocked(self.id.get()));
             return;
         }
@@ -641,7 +644,7 @@ impl Engine {
             tasks: RefCell::default(),
             controls: RefCell::default(),
             next: Cell::new(1),
-            touched: Cell::new(Instant::now() - Duration::from_secs(9)),
+            touched: Cell::new(None),
             cursor: Cell::new(Cursor::Default),
             cookies: Keeper::new(&dir),
         });
@@ -978,7 +981,7 @@ impl Engine {
                 };
                 let Some(v) = self.held.clone().or_else(|| self.at(self.pointer.0, self.pointer.1)) else { return };
                 if down {
-                    self.shared.touched.set(Instant::now());
+                    self.shared.touched.set(Some((v.0.delegate.id.get(), Instant::now())));
                     let ui = v.0.delegate.is_ui();
                     // Ein Klick neben ein offenes Menü schließt es nur.
                     if !ui && self.dismiss() {
@@ -1043,7 +1046,7 @@ impl Engine {
         let target = if self.focus_ui { &self.ui } else { &self.page };
         let Some(v) = target.clone() else { return };
         if down {
-            self.shared.touched.set(Instant::now());
+            self.shared.touched.set(Some((v.0.delegate.id.get(), Instant::now())));
             // Die Oberfläche wertet ihre Kürzel selbst aus (`keymap` in ui/app.js).
             if !self.focus_ui {
                 if event.logical_key == tao::keyboard::Key::Escape && self.dismiss() {
