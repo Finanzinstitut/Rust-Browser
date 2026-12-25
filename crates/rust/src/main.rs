@@ -9,6 +9,12 @@ mod keys;
 #[path = "../../desktop/src/release.rs"]
 mod release;
 #[cfg(windows)]
+#[allow(dead_code)] // Eingerichtet wird aus `setup`; hier braucht es nur `install`.
+#[path = "../../desktop/src/update.rs"]
+mod update;
+#[path = "../../desktop/src/version.rs"]
+mod version;
+#[cfg(windows)]
 mod win;
 
 use app::{App, Event};
@@ -17,6 +23,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tao::event::{Event as TaoEvent, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
+
+/// Wie in `setup`.
+#[cfg(windows)]
+pub const PLACE: &str = "Oxide Rust";
 
 fn main() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();

@@ -1,7 +1,8 @@
 //! Einrichten und Aktualisieren: Wird eine neue Oxide.exe geöffnet, ersetzt sie die installierte.
 //! Die Daten liegen getrennt davon in `%LOCALAPPDATA%\\Oxide` und bleiben unberührt.
 
-use crate::release::number;
+use crate::version::number;
+use crate::PLACE;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,7 +23,7 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 fn dir() -> Result<PathBuf, String> {
-    Ok(dirs::data_local_dir().ok_or("Kein Programmordner gefunden")?.join("Programs").join("Oxide"))
+    Ok(dirs::data_local_dir().ok_or("Kein Programmordner gefunden")?.join("Programs").join(PLACE))
 }
 
 /// Legt die geladene Version ab und startet sie; sie schließt dieses Fenster, ersetzt die
@@ -85,7 +86,7 @@ pub fn run() -> Result<bool, String> {
         let desktop = dirs::desktop_dir().filter(|_| installed.is_none());
         for place in [menu, desktop].into_iter().flatten() {
             // Ohne Verknüpfung läuft Oxide trotzdem.
-            let _ = shortcut(&target, &place.join("Oxide.lnk"));
+            let _ = shortcut(&target, &place.join(format!("{PLACE}.lnk")));
         }
     }
     Command::new(&target).args(args.iter().filter(|a| *a != "--install")).spawn().map_err(err)?;

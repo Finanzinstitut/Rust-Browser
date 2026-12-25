@@ -7,6 +7,7 @@ mod release;
 mod loader;
 #[cfg(windows)]
 mod update;
+mod version;
 #[cfg(windows)]
 mod win;
 
@@ -16,6 +17,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tao::event::{Event as TaoEvent, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
+
+/// Ordner unter `Programs` und Name der Verknüpfung.
+#[cfg(windows)]
+pub const PLACE: &str = "Oxide";
 
 fn main() {
     #[cfg(all(windows, not(debug_assertions)))]

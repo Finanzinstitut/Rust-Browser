@@ -1,6 +1,7 @@
 # Oxide auf der Rust-Engine Servo, ohne WebView2. Eigener Arbeitsbereich, weil Servo eine andere
 # SQLite-Version festlegt und der Bau lange dauert.
 [workspace]
+members = ["setup"]
 
 [package]
 name = "oxide-rust"

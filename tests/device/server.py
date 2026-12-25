@@ -47,6 +47,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             kind, body = "application/octet-stream", open(self.path[1:], "rb").read()
         elif self.path == "/login":
             body = LOGIN
+            with open("cookies.txt", "a", encoding="utf-8") as f:
+                f.write(self.headers.get("Cookie", "keine") + "\n")
         elif self.path == "/konto":
             body = SIGNIN
         elif self.path == "/formen":

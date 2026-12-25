@@ -34,6 +34,7 @@ jobs:
           }
           $root = (Get-ChildItem C:\gst, C:\gstreamer -Recurse -Directory -Filter pkgconfig -ErrorAction SilentlyContinue | Select-Object -First 1).Parent.Parent.FullName
           "GStreamer: $root"
+          "GST_ROOT=$root" >> $env:GITHUB_ENV
           "$root\bin" >> $env:GITHUB_PATH
           "PKG_CONFIG_PATH=$root\lib\pkgconfig" >> $env:GITHUB_ENV
           "GSTREAMER_1_0_ROOT_MSVC_X86_64=$root\" >> $env:GITHUB_ENV
@@ -43,6 +44,7 @@ jobs:
         working-directory: crates/rust
         run: |
           cargo build --release --features media
+          if ($LASTEXITCODE) { exit 1 }
           Get-ChildItem C:\t\release\*.exe, C:\t\release\*.dll | Format-Table Name, Length
       # Auch nach einem Fehler sichern: Servo selbst zu bauen dauert am längsten.
       - uses: actions/cache/save@v4
@@ -52,9 +54,29 @@ jobs:
             ~/.cargo/registry
             C:\t
           key: rust-w22-${{ hashFiles('crates/rust/Cargo.lock') }}-${{ github.run_id }}
+      - name: Verpacken
+        shell: pwsh
+        working-directory: crates/rust
+        run: |
+          pip install -q pefile
+          python setup/pack.py C:\t\release $env:GST_ROOT C:\t\engine.tar.xz
+          if ($LASTEXITCODE) { exit 1 }
+          $env:OXIDE_PAYLOAD = 'C:\t\engine.tar.xz'
+          cargo build --release -p oxide-setup
+      - name: Testen
+        if: success()
+        timeout-minutes: 12
+        shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download -R $env:GITHUB_REPOSITORY -p Oxide.exe -D alt
+          ./tests/device/rust.ps1 alt/Oxide.exe C:\t\release\oxide-setup.exe rust 2>&1 | Tee-Object rust.txt
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: rust-roh
+          name: rust
           path: |
-            C:\t\release\oxide-rust.exe
-            C:\t\release\*.dll
+            C:\t\release\oxide-setup.exe
+            rust
+            rust.txt

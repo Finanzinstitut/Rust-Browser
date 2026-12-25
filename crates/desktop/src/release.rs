@@ -1,5 +1,6 @@
 //! Sucht neue Versionen in den GitHub-Releases und lädt sie herunter.
 
+use crate::version::number;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -7,7 +8,7 @@ use std::time::Duration;
 
 const LATEST: &str = "https://api.github.com/repos/Finanzinstitut/Rust-Browser/releases/latest";
 const DOWNLOADS: &str = "https://github.com/Finanzinstitut/Rust-Browser/releases/download/";
-const FILE: &str = "Oxide.exe";
+const FILE: &str = if cfg!(servo) { "Oxide-Rust.exe" } else { "Oxide.exe" };
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
@@ -20,10 +21,6 @@ pub struct Release {
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
-}
-
-pub fn number(version: &str) -> Vec<u32> {
-    version.trim().trim_start_matches('v').split('.').map(|n| n.parse().unwrap_or(0)).collect()
 }
 
 fn agent(limit: u64) -> ureq::Agent {
@@ -90,7 +87,7 @@ mod tests {
     use serde_json::json;
 
     fn answer(tag: &str, url: &str, digest: Value) -> Value {
-        json!({"tag_name": tag, "body": " Neu ", "assets": [{"name": "Oxide.exe", "size": 3, "browser_download_url": url, "digest": digest}]})
+        json!({"tag_name": tag, "body": " Neu ", "assets": [{"name": FILE, "size": 3, "browser_download_url": url, "digest": digest}]})
     }
 
     #[test]
