@@ -8,11 +8,12 @@ Ein Browser für **Android** (`.apk`) und **Windows 11** (`.exe`) mit Glas-Oberf
 | --- | --- |
 | `crates/core` | Rust-Kern: Werbeblocker, Tresor, Import, Verlauf, Lesezeichen, Adressleiste |
 | `crates/desktop` | Windows-App (Rust, `tao` + `wry`, Oberfläche in HTML/CSS/JS) |
+| `crates/rust` | Windows-App ohne Edge: dieselbe Oberfläche auf der Rust-Engine [Servo](https://servo.org) (in Arbeit) |
 | `crates/android` | JNI-Brücke zum Kern |
 | `android` | Android-Oberfläche (Kotlin, Jetpack Compose) |
 | `tests` | Browser-Tests der Skripte sowie Bedientests auf echtem Windows und Android |
 
-Webseiten zeigt die Engine des Systems an: Android System WebView bzw. Microsoft Edge WebView2, beides Chromium. Sicherheitsupdates der Engine kommen damit automatisch vom System.
+Webseiten zeigt die Engine des Systems an: Android System WebView bzw. Microsoft Edge WebView2, beides Chromium. Sicherheitsupdates der Engine kommen damit automatisch vom System. Die Ausgabe in `crates/rust` zeichnet Seiten stattdessen selbst mit Servo. Servo ist jünger als Chromium: Manche Seiten sehen anders aus oder laufen noch nicht, und Seiten laufen ohne eigene Sandbox.
 
 ## Werbeblocker
 
@@ -24,7 +25,7 @@ Kein Blocker erwischt immer alles: Seiten ändern ihre Werbung laufend, und Werb
 
 - Das Master-Passwort wird mit Argon2id (64 MiB) gestreckt; jeder Eintrag ist einzeln mit XChaCha20-Poly1305 verschlüsselt.
 - Alles bleibt auf dem Gerät. Ein vergessenes Master-Passwort lässt sich nicht zurücksetzen. Ändern kannst du es unten in der Passwortliste.
-- Ausgefüllt wird nur auf der passenden Domain und nur nach Antippen.
+- Bei offenem Tresor trägt Oxide Benutzername und Passwort von selbst ein: nur auf genau der gespeicherten Adresse, nur in leere Felder und nie beim Registrieren. Auf anderen Seiten derselben Domain genügt ein Klick. Ist der Tresor gesperrt, lässt er sich direkt auf der Seite öffnen.
 - Android: Entsperren per Fingerabdruck oder Gesicht über den Hardware-Schlüsselspeicher, Sperre nach einer Minute im Hintergrund, keine Bildschirmfotos.
 
 ## Aus anderen Browsern übernehmen

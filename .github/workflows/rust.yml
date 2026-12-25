@@ -1,7 +1,7 @@
 name: Rust-Engine
 on:
   push:
-    paths: ["crates/rust/**", "crates/core/**", "crates/desktop/ui/**", "crates/desktop/src/app.rs", ".github/workflows/rust.yml"]
+    paths: ["crates/rust/**", "crates/core/**", "crates/desktop/ui/**", "crates/desktop/src/app.rs", "tests/device/rust.ps1", ".github/workflows/rust.yml"]
 permissions:
   contents: read
 concurrency:
