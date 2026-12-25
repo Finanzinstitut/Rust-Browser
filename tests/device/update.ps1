@@ -59,5 +59,25 @@ Check 'Speichern-Frage ueberlebt die Weiterleitung' ($s -like '*/zwei Passwort s
 (Screen 'speichern').Dispose()
 Ui "document.querySelector('#card .pri').click(); return 1" | Out-Null; Start-Sleep 1; (Screen 'hinweis').Dispose()
 $v = Ui "return (await send('vault_matches',{url:'$login'})).map(l=>l.username).sort().join()"; Check 'Gespeichert' ($v -eq 'lena,neu') $v
+# Aktualisieren aus dem Browser heraus: der Testserver spielt GitHub und bietet dieselbe Datei als 99.0.0 an.
+$next = [IO.File]::ReadAllBytes((Resolve-Path $New).Path) + [Text.Encoding]::ASCII.GetBytes('neu')
+[IO.File]::WriteAllBytes((Join-Path $Out 'Oxide.exe'), $next)
+$hash = (Get-FileHash (Join-Path $Out 'Oxide.exe')).Hash.ToLower()
+@{ tag_name = 'v99.0.0'; body = 'Neu in dieser Version: Test'; assets = @(@{ name = 'Oxide.exe'; size = $next.Length; digest = "sha256:$hash"; browser_download_url = 'http://127.0.0.1:8098/Oxide.exe' }) } |
+    ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM (Join-Path $Out 'latest.json')
+Ui "await host('go',{url:'http://localtest.me:8098/zwei'}); return 1" | Out-Null; Start-Sleep 3
+$running | ForEach-Object { $_.CloseMainWindow() | Out-Null }; Start-Sleep 4
+$env:OXIDE_UPDATE_URL = 'http://127.0.0.1:8098/latest.json'
+$first = Start-Process "$dir\Oxide.exe" -PassThru; Start-Sleep 14
+$c = Ui "return document.querySelector('#card.show .top div')?.textContent"; Check 'Update-Meldung erscheint' ($c -eq 'Oxide 99.0.0 ist da') $c
+(Screen 'update').Dispose()
+Ui "[...document.querySelectorAll('#card button')].find(b=>b.textContent==='Jetzt aktualisieren').click(); return 1" | Out-Null
+Start-Sleep 22; $first.Refresh()
+$running = @(Get-Process | Where-Object { $_.Path -eq "$dir\Oxide.exe" })
+Check 'nach Klick neu gestartet' ($first.HasExited -and $running.Count -eq 1) "$($running.Count) Fenster"
+Check 'heruntergeladene Datei installiert' ((Get-FileHash "$dir\Oxide.exe").Hash -eq $hash)
+$t = Ui "return current().url.split('?')[0]+' '+(await send('vault_state')).exists"; Check 'Tab und Tresor nach dem Update' ($t -like '*/zwei True' -or $t -like '*/zwei true') $t
+(Screen 'danach').Dispose()
+Check 'aufgeraeumt' (-not (Test-Path "$dir\Oxide.update.exe"))
 $running | ForEach-Object { $_.CloseMainWindow() | Out-Null }; Start-Sleep 2; Stop-Process -Id $server.Id
 "$script:bad Fehler"; exit $script:bad

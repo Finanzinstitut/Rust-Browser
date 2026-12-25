@@ -36,6 +36,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = b""
         elif self.path.endswith(".gif"):
             kind, body = "image/gif", GIF
+        elif self.path in ("/latest.json", "/Oxide.exe"):  # spielt GitHub für den Update-Test
+            kind, body = "application/octet-stream", open(self.path[1:], "rb").read()
         elif self.path == "/login":
             body = LOGIN
         elif self.path == "/zwei":

@@ -29,6 +29,7 @@ const mock = () => {
         password_strength: a => Math.min(4, Math.floor(a.password.length / 4)), password_generate: () => 'xK9#mVq2-TzR7wPn4_Lb',
         import_detect: () => [{ browser: 'Google Chrome', profile: 'Privat', path: 'C:/a' }, { browser: 'Firefox', profile: 'default-release', path: 'C:/b' }], import_profile: () => ({ passwords: 0, history: 12034, bookmarks: 211 }),
         'host.ready': () => { setTimeout(push); return false; }, 'host.about': () => ({ version: '0.1.0', blocked_total: st.blocked_total }), 'host.downloads': () => [{ url: 'https://a.de/x', name: 'rechnung.pdf', state: 'done' }],
+        'host.update_check': () => window.newer ?? null, 'host.update_install': () => null,
         'host.go': a => { Object.assign(st.tabs.find(t => t.id === st.active), { url: a.url, title: 'Beispielseite', back: true, blocked: 14 }); push(); },
         'host.tab_new': () => { const id = Math.max(...st.tabs.map(t => t.id)) + 1; st.tabs.push({ id, url: '', title: '' }); st.active = id; push(); },
         'host.tab_close': a => { st.tabs = st.tabs.filter(t => t.id !== a.id); if (st.active === a.id) st.active = st.tabs.at(-1).id; push(); },
@@ -136,6 +137,16 @@ const mock = () => {
     assert.ok(await page.locator('#card.show').count(), 'Karte nach Adresswechsel');
     await page.click('#key');
     await page.waitForFunction(() => !document.querySelector('#card.show'));
+
+    // Neue Version: Karte, Fortschritt, Fehler, zweiter Versuch
+    await page.evaluate(() => { window.newer = { version: '9.1.0', notes: 'Alles neu' }; return lookForUpdate(); });
+    await page.waitForSelector('text=Oxide 9.1.0 ist da');
+    await page.click('text=Jetzt aktualisieren');
+    await page.evaluate(() => window.__event('update_progress', 40));
+    await shot('10-update');
+    await page.waitForSelector('text=Startet neu …');
+    await page.click('#card .top button');
+    await page.evaluate(() => { window.newer = null; });
 
     // Tabs
     await page.keyboard.press('Control+t');

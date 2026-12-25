@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod release;
 #[cfg(all(windows, target_env = "gnu"))]
 mod loader;
 #[cfg(windows)]

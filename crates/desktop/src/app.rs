@@ -37,6 +37,7 @@ pub enum Event {
     Fullscreen(bool),
     Snapshot(Option<Vec<u8>>),
     Key(&'static str),
+    Progress(u64),
     DownloadStart(String, PathBuf),
     DownloadEnd(String, bool),
 }
@@ -87,6 +88,7 @@ pub struct App {
     downloads: Vec<Download>,
     blocked_total: u64,
     import: Arc<Mutex<Option<PathBuf>>>,
+    update: Arc<Mutex<Option<crate::release::Release>>>,
 }
 
 #[derive(Deserialize)]
@@ -185,6 +187,7 @@ impl App {
             closed: Vec::new(),
             downloads: Vec::new(),
             import: Arc::default(),
+            update: Arc::default(),
         };
         app.restore(&settings);
         app.relayout();
@@ -557,6 +560,7 @@ impl App {
                 self.emit("key", json!(action));
                 return;
             }
+            Event::Progress(percent) => return self.emit("update_progress", json!(percent)),
             Event::DownloadStart(url, path) => {
                 let name = path.file_name().map_or_else(|| url.clone(), |n| n.to_string_lossy().into_owned());
                 self.emit("toast", json!(format!("Download gestartet: {name}")));
@@ -635,6 +639,30 @@ impl App {
                     let picked = file.is_some();
                     *slot.lock().unwrap() = file;
                     Ok(json!(picked))
+                });
+            }
+            // Neue Version? Merkt sie sich und nennt der Oberfläche nur Nummer und Neuigkeiten.
+            "update_check" => {
+                let slot = self.update.clone();
+                return self.background(id, move || {
+                    let found = crate::release::check()?;
+                    let shown = found.as_ref().map(|r| json!({"version": r.version, "notes": r.notes}));
+                    *slot.lock().unwrap() = found;
+                    Ok(json!(shown))
+                });
+            }
+            "update_install" => {
+                let (slot, proxy) = (self.update.clone(), self.proxy.clone());
+                return self.background(id, move || {
+                    let release = slot.lock().unwrap().clone().ok_or("Keine neue Version gefunden")?;
+                    let bytes = crate::release::download(&release, |p| {
+                        let _ = proxy.send_event(Event::Progress(p));
+                    })?;
+                    #[cfg(windows)]
+                    crate::update::install(&bytes)?;
+                    #[cfg(not(windows))]
+                    drop(bytes);
+                    Ok(Value::Null)
                 });
             }
             "import_run" => {

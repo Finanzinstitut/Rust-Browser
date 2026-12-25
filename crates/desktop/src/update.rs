@@ -1,6 +1,7 @@
 //! Einrichten und Aktualisieren: Wird eine neue Oxide.exe geöffnet, ersetzt sie die installierte.
 //! Die Daten liegen getrennt davon in `%LOCALAPPDATA%\\Oxide` und bleiben unberührt.
 
+use crate::release::number;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,8 +21,19 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-fn number(version: &str) -> Vec<u32> {
-    version.trim().split('.').map(|n| n.parse().unwrap_or(0)).collect()
+fn dir() -> Result<PathBuf, String> {
+    Ok(dirs::data_local_dir().ok_or("Kein Programmordner gefunden")?.join("Programs").join("Oxide"))
+}
+
+/// Legt die geladene Version ab und startet sie; sie schließt dieses Fenster, ersetzt die
+/// installierte Datei und öffnet Oxide wieder.
+pub fn install(bytes: &[u8]) -> Result<(), String> {
+    let dir = dir()?;
+    fs::create_dir_all(&dir).map_err(err)?;
+    let file = dir.join("Oxide.update.exe");
+    fs::write(&file, bytes).map_err(err)?;
+    Command::new(&file).arg("--install").spawn().map_err(err)?;
+    Ok(())
 }
 
 /// `true`, wenn dieser Prozess enden soll, weil das installierte Oxide übernommen hat.
@@ -32,10 +44,15 @@ pub fn run() -> Result<bool, String> {
         return Ok(false);
     }
     let me = std::env::current_exe().map_err(err)?;
-    let dir = dirs::data_local_dir().ok_or("Kein Programmordner gefunden")?.join("Programs").join("Oxide");
+    let dir = dir()?;
     let (target, old, note) = (dir.join("Oxide.exe"), dir.join("Oxide.alt.exe"), dir.join("version.txt"));
     if same(&me, &target) {
-        let _ = fs::remove_file(old);
+        // Reste der letzten Aktualisierung; die Datei, die uns gestartet hat, endet erst noch.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            let _ = fs::remove_file(old);
+            let _ = fs::remove_file(dir.join("Oxide.update.exe"));
+        });
         return Ok(false);
     }
     let bytes = fs::read(&me).map_err(err)?;

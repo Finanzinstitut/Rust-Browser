@@ -143,6 +143,7 @@ select { height: 36px; border-radius: 12px; padding: 0 12px; background: var(--g
 @keyframes cardin { from { opacity: 0; transform: translateY(-14px); } }
 #card .top { display: flex; align-items: center; gap: 10px; padding: 0 0 6px 4px; } #card .top > .ic { color: var(--accent); } #card .top div { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #card p { color: var(--dim); padding: 0 4px 8px; } #card .acts { display: flex; gap: 8px; justify-content: flex-end; padding-top: 8px; } #card .err:empty { display: none; }
+#card .meter { margin: 0 4px; } #card .meter i { width: 0; background: linear-gradient(90deg, var(--accent), var(--accent2)); }
 #key.hit { color: var(--accent); }
 
 #toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 20; pointer-events: none; } .toast { padding: 12px 18px; border-radius: 18px; background: var(--solid); border: 1px solid var(--line); box-shadow: 0 16px 40px rgba(0,0,0,.35); animation: fade .25s; } .toast.leave { opacity: 0; transition: opacity .3s; }

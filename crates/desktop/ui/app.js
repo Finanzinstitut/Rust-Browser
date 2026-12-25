@@ -276,7 +276,7 @@ async function offerFill(force) {
     $('#key').classList.toggle('hit', any);
     if (!any) { if (card?.kind === 'fill') closeCard(); return false; }
     // Ein noch offenes „Speichern?“ für dieselbe Seite hat Vorrang.
-    if (!force && (f.closed || (card?.kind === 'save' && hostOf(card.url) === hostOf(f.url)))) return true;
+    if (!force && (f.closed || card?.kind === 'update' || (card?.kind === 'save' && hostOf(card.url) === hostOf(f.url)))) return true;
     const me = { kind: 'fill', tab, url: f.url }, title = 'Anmelden bei ' + hostOf(f.url);
     if (!st.unlocked) {
         const [box, pw] = pwField('Master-Passwort');
@@ -300,6 +300,35 @@ async function offerFill(force) {
     })), h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => { closeCard(); openView('vault'); } }, 'Alle Passwörter')));
     return true;
 }
+// ---------- Neue Version ----------
+let later = ''; // Version, die der Nutzer gerade nicht wollte
+async function lookForUpdate(asked) {
+    const found = await host('update_check');
+    if (!found || (!asked && found.version === later)) return found;
+    // Eine Anmeldung nicht unterbrechen.
+    if (!asked && (card || view)) { setTimeout(() => lookForUpdate().catch(() => {}), 30e3); return found; }
+    const bar = h('i'), text = h('p', {}, found.notes || 'Deine Passwörter, Anmeldungen und Tabs bleiben erhalten.');
+    const install = async () => {
+        go.disabled = wait.disabled = true;
+        go.textContent = 'Lädt …';
+        try {
+            await host('update_install');
+            go.textContent = 'Startet neu …';
+        } catch (e) {
+            text.textContent = say(e);
+            go.disabled = wait.disabled = false;
+            go.textContent = 'Noch einmal';
+            floats();
+        }
+    };
+    const wait = h('button', { class: 'btn', onclick: () => { later = found.version; closeCard(); } }, 'Später');
+    const go = h('button', { class: 'btn pri', onclick: install }, 'Jetzt aktualisieren');
+    showCard({ kind: 'update' }, `Oxide ${found.version} ist da`, text, h('div', { class: 'meter' }, bar), h('div', { class: 'acts' }, wait, go));
+    $('#card .top .ic').replaceWith(icon('down'));
+    updateBar = bar;
+    return found;
+}
+let updateBar = null;
 function findBar() {
     const input = h('input', { placeholder: 'Auf der Seite suchen', onkeydown: e => {
         if (e.key === 'Enter') host('find', { text: input.value, back: e.shiftKey });
@@ -612,7 +641,11 @@ views.settings = async panel => {
                 b.disabled = false; b.textContent = 'Aktualisieren';
             } }, 'Aktualisieren')),
         h('div', { class: 'row' }, h('div', { class: 'tx' }, h('div', {}, 'Browserdaten löschen'), h('small', {}, 'Cookies, Cache und angemeldete Sitzungen aller Seiten')), confirmButton('Löschen', async () => { await host('clear_data'); toast('Browserdaten gelöscht'); })),
-        h('div', { class: 'form' }, h('p', {}, `Oxide ${stats.version} · Werbeblocker: Braves adblock-rust mit uBlock-Origin-Regeln`))));
+        h('div', { class: 'row' }, h('div', { class: 'tx' }, h('div', {}, `Oxide ${stats.version}`), h('small', {}, 'Sucht beim Start und alle drei Stunden nach neuen Versionen')),
+            h('button', { class: 'btn', onclick: attempt(async () => {
+                if (await lookForUpdate(true)) closeOverlay(); else toast('Du hast die neueste Version');
+            }) }, 'Nach Update suchen')),
+        h('div', { class: 'form' }, h('p', {}, `Werbeblocker: Braves adblock-rust mit uBlock-Origin-Regeln`))));
 };
 views.shield = panel => {
     const t = current(), site = hostOf(t.url || '');
@@ -840,6 +873,7 @@ window.__event = async (type, data) => {
         if (data.tab === state.active && !view && !(data.field && card)) offerFill();
     }
     else if (type === 'login_submit') offerSave(data);
+    else if (type === 'update_progress') updateBar?.style.setProperty('width', data + '%');
     else if (type === 'toast') toast(data);
     else if (type === 'downloads' && view === 'downloads') openView('downloads');
 };
@@ -848,6 +882,10 @@ window.__event = async (type, data) => {
     applyTheme();
     await host('ready');
     setTimeout(() => send('filters_update', { max_age_hours: 24 }).catch(() => {}), 8000);
+    // Ohne Netz einfach beim nächsten Mal.
+    const look = () => lookForUpdate().catch(() => {});
+    setTimeout(look, 4000);
+    setInterval(look, 3 * 3600e3);
     // Tresor nach fünf Minuten ohne Eingabe sperren.
     let idle;
     const touch = () => { clearTimeout(idle); idle = setTimeout(() => send('vault_lock'), 5 * 60e3); };

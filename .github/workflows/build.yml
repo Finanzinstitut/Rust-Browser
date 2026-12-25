@@ -43,6 +43,22 @@ jobs:
         if: always()
         with: { name: windows, path: "target/release/oxide.exe\nshots\nshots.txt\nupdate\nupdate.txt" }
 
+  # Jede neue Versionsnummer in Cargo.toml wird nach bestandenen Tests veröffentlicht; Oxide bietet sie dann selbst an.
+  veroeffentlichen:
+    needs: [core, windows]
+    runs-on: ubuntu-latest
+    permissions: { contents: write, actions: read }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: fertig }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          v=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if gh release view "$v" > /dev/null 2>&1; then echo "$v gibt es schon"; exit 0; fi
+          cp fertig/target/release/oxide.exe Oxide.exe
+          gh release create "$v" Oxide.exe --target "$GITHUB_SHA" --title "Oxide ${v#v}" --notes-file NEUES.md
+
   android:
     runs-on: ubuntu-latest
     steps:
