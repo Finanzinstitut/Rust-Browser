@@ -1,0 +1,66 @@
+# Oxide auf der Rust-Engine Servo, ohne WebView2. Eigener Arbeitsbereich, weil Servo eine andere
+# SQLite-Version festlegt und der Bau lange dauert.
+[workspace]
+
+[package]
+name = "oxide-rust"
+version = "0.4.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+build = "build.rs"
+
+[[bin]]
+name = "oxide-rust"
+path = "src/main.rs"
+
+[features]
+media = ["servo/media-gstreamer"]
+
+[dependencies]
+base64 = "0.22"
+cookie = "0.18"
+dirs = "6"
+dpi = "0.1"
+euclid = "0.22"
+glow = "0.17"
+http = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+keyboard-types = "0.8"
+oxide-core = { path = "../core" }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+servo = { version = "0.9", features = ["brotli-compression-stream", "subtlecrypto", "webgl"] }
+sha2 = "0.10"
+tao = { version = "0.38", features = ["rwh_06"] }
+ureq = { version = "3", features = ["json"] }
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+arboard = { version = "3", default-features = false }
+rfd = { version = "0.15", default-features = false }
+servo = { version = "0.9", features = ["no-wgl"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.dev]
+opt-level = 1
+debug = false
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+strip = true

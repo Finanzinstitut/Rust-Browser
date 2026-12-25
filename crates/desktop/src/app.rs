@@ -1,7 +1,8 @@
-use base64::prelude::*;
+use base64::prelude::{Engine as _, BASE64_STANDARD};
 use oxide_core::Core;
 use serde::Deserialize;
 use serde_json::{json, Value};
+#[cfg(not(servo))]
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -11,9 +12,14 @@ use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event_loop::{EventLoop, EventLoopProxy};
 use tao::window::{Fullscreen, ResizeDirection, Window, WindowBuilder};
+#[cfg(servo)]
+use crate::engine::{Engine, Handle, WebView};
+#[cfg(not(servo))]
 use wry::http::{Request, Response};
+#[cfg(not(servo))]
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
+#[cfg(not(servo))]
 const START: &str = if cfg!(windows) { "http://oxide.localhost/" } else { "oxide://localhost/" };
 const FRAME: f64 = 6.0;
 /// Hinter der Oberfläche; deckend, damit keine Reste anderer Fenster durchscheinen.
@@ -40,13 +46,28 @@ pub enum Event {
     Progress(u64),
     DownloadStart(String, PathBuf),
     DownloadEnd(String, bool),
+    /// Servo hat etwas zu tun.
+    #[cfg(servo)]
+    Wake,
+    /// Direkt an die Oberfläche weiterreichen.
+    #[cfg(servo)]
+    Emit(&'static str, Value),
+    /// Auswahlliste, Menü oder Dialog einer Webview; `rect` in Gerätepunkten der Seite.
+    #[cfg(servo)]
+    Control { tab: u32, key: u64, kind: &'static str, rect: [i32; 4], data: Value },
+    /// Vom Nutzer gewählte Dateien für ein Eingabefeld.
+    #[cfg(servo)]
+    Files(u64, Vec<PathBuf>),
+    /// Von einer Seite geöffnetes Fenster: wird ein Tab hinter dem öffnenden.
+    #[cfg(servo)]
+    Adopt(u32, Handle),
 }
 
 #[derive(Default)]
 struct Tab {
     id: u32,
     view: Option<WebView>,
-    #[cfg(windows)]
+    #[cfg(edge)]
     hooks: Option<crate::win::Hooks>,
     url: String,
     title: String,
@@ -70,7 +91,10 @@ pub struct App {
     // Reihenfolge ist wichtig: Webviews müssen vor dem Fenster verworfen werden.
     tabs: Vec<Tab>,
     ui: WebView,
+    #[cfg(not(servo))]
     context: WebContext,
+    #[cfg(servo)]
+    pub engine: Engine,
     window: Window,
     core: Arc<Core>,
     proxy: EventLoopProxy<Event>,
@@ -103,12 +127,20 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// Die Dateien der Oberfläche.
+pub fn ui_file(path: &str) -> Option<(&'static str, &'static [u8])> {
+    Some(match path {
+        "" => ("text/html", include_bytes!("../ui/index.html")),
+        "style.css" => ("text/css", include_bytes!("../ui/style.css")),
+        "app.js" => ("text/javascript", include_bytes!("../ui/app.js")),
+        _ => return None,
+    })
+}
+
+#[cfg(not(servo))]
 fn ui_asset(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
-    let (mime, body): (&str, &'static [u8]) = match request.uri().path() {
-        "/" => ("text/html", include_bytes!("../ui/index.html")),
-        "/style.css" => ("text/css", include_bytes!("../ui/style.css")),
-        "/app.js" => ("text/javascript", include_bytes!("../ui/app.js")),
-        _ => return Response::builder().status(404).body(Cow::Borrowed(&b""[..])).expect("response"),
+    let Some((mime, body)) = ui_file(request.uri().path().trim_start_matches('/')) else {
+        return Response::builder().status(404).body(Cow::Borrowed(&b""[..])).expect("response");
     };
     Response::builder()
         .header("content-type", format!("{mime}; charset=utf-8"))
@@ -145,13 +177,25 @@ impl App {
             use tao::platform::windows::WindowBuilderExtWindows;
             builder = builder.with_undecorated_shadow(true);
         }
+        #[cfg(all(servo, target_os = "linux"))]
+        {
+            use tao::platform::unix::WindowBuilderExtUnix;
+            builder = builder.with_default_vbox(false).with_double_buffered(false).with_app_paintable(true);
+        }
         builder = builder.with_visible(true);
         let window = builder.build(event_loop).map_err(err)?;
         #[cfg(windows)]
         crate::win::round_window(&window);
 
+        #[cfg(servo)]
+        let mut engine = Engine::new(&window, dir.join("rust"), core.clone(), proxy.clone())?;
+        #[cfg(servo)]
+        let ui = engine.ui();
+        #[cfg(not(servo))]
         let mut context = WebContext::new(Some(dir.join("web")));
+        #[cfg(not(servo))]
         let ipc = proxy.clone();
+        #[cfg(not(servo))]
         let ui = WebViewBuilder::new_with_web_context(&mut context)
             .with_custom_protocol("oxide".into(), |_, r| ui_asset(r))
             .with_url("oxide://localhost/")
@@ -163,6 +207,7 @@ impl App {
                 let _ = ipc.send_event(Event::Ui(r.into_body()));
             })
             .with_bounds(placeholder());
+        #[cfg(not(servo))]
         let ui = child(shared_options(ui), &window)?;
 
         let mut app = App {
@@ -170,7 +215,10 @@ impl App {
             quit: false,
             tabs: Vec::new(),
             ui,
+            #[cfg(not(servo))]
             context,
+            #[cfg(servo)]
+            engine,
             window,
             blocked_total: settings["blocked_total"].as_u64().unwrap_or(0),
             core,
@@ -273,6 +321,32 @@ impl App {
         None
     }
 
+    #[cfg(servo)]
+    pub fn relayout(&mut self) {
+        let (pixels, scale) = (self.window.inner_size(), self.window.scale_factor());
+        let size = pixels.to_logical::<f64>(scale);
+        let frame = if self.window.is_maximized() { 0.0 } else { FRAME };
+        let area = match self.fullscreen {
+            true => [0.0, 0.0, size.width, size.height],
+            false => [frame, self.top, (size.width - 2.0 * frame).max(1.0), (size.height - self.top - frame).max(1.0)],
+        };
+        let radius = if self.fullscreen || frame == 0.0 { 0 } else { (12.0 * scale) as i32 };
+        let mut page = None;
+        for t in &self.tabs {
+            if let Some(v) = &t.view {
+                let shown = t.id == self.active && !self.overlay && !t.url.is_empty();
+                v.set_visible(shown);
+                if shown {
+                    page = Some(v.clone());
+                }
+            }
+        }
+        let floats: &[[f64; 4]] = if self.fullscreen { &[] } else { &self.floats };
+        self.engine.layout(page, area, radius, floats, (pixels.width, pixels.height), scale);
+        self.dirty = true;
+    }
+
+    #[cfg(not(servo))]
     pub fn relayout(&mut self) {
         let size = self.window.inner_size().to_logical::<f64>(self.window.scale_factor());
         let full = Rect { position: LogicalPosition::new(0.0, 0.0).into(), size: LogicalSize::new(size.width, size.height).into() };
@@ -283,16 +357,16 @@ impl App {
             size: LogicalSize::new((size.width - 2.0 * frame).max(1.0), (size.height - self.top - frame).max(1.0)).into(),
         };
         let bounds = if self.fullscreen { full } else { page };
-        #[cfg(windows)]
+        #[cfg(edge)]
         let radius = if self.fullscreen || frame == 0.0 { 0 } else { (12.0 * self.window.scale_factor()) as i32 };
-        #[cfg(windows)]
+        #[cfg(edge)]
         let mut covered = false;
         for t in &self.tabs {
             if let Some(v) = &t.view {
                 let shown = t.id == self.active && !self.overlay && !t.url.is_empty();
                 if shown {
                     let _ = v.set_bounds(bounds);
-                    #[cfg(windows)]
+                    #[cfg(edge)]
                     {
                         crate::win::round(v, radius);
                         covered = !self.fullscreen;
@@ -301,7 +375,7 @@ impl App {
                 let _ = v.set_visible(shown);
             }
         }
-        #[cfg(windows)]
+        #[cfg(edge)]
         crate::win::float(&self.ui, bounds, radius, if covered { &self.floats } else { &[] }, self.window.scale_factor());
         self.dirty = true;
     }
@@ -339,9 +413,19 @@ impl App {
         if self.overlay {
             return;
         }
+        #[cfg(servo)]
+        self.engine.focus(false);
+        #[cfg(not(servo))]
         if let Some(v) = self.current().and_then(|t| t.view.as_ref()) {
             let _ = v.focus();
         }
+    }
+
+    fn focus_ui(&mut self) {
+        #[cfg(servo)]
+        self.engine.focus(true);
+        #[cfg(not(servo))]
+        let _ = self.ui.focus();
     }
 
     fn load(&mut self, id: u32, url: &str) {
@@ -353,7 +437,7 @@ impl App {
         let Some(t) = self.tab(id) else { return };
         t.url = url.into();
         t.loading = true;
-        #[cfg(windows)]
+        #[cfg(edge)]
         if let Some(h) = &t.hooks {
             h.prepare(url);
         }
@@ -363,6 +447,14 @@ impl App {
         self.dirty = true;
     }
 
+    #[cfg(servo)]
+    fn create_view(&mut self, id: u32) -> Result<(), String> {
+        let view = self.engine.page(id);
+        self.tab(id).ok_or("Tab geschlossen")?.view = Some(view);
+        Ok(())
+    }
+
+    #[cfg(not(servo))]
     fn create_view(&mut self, id: u32) -> Result<(), String> {
         let send = {
             let proxy = self.proxy.clone();
@@ -371,9 +463,9 @@ impl App {
             }
         };
         let (ipc, title, page, start, end) = (send.clone(), send.clone(), send.clone(), send.clone(), send.clone());
-        #[cfg(windows)]
+        #[cfg(edge)]
         let gesture = std::rc::Rc::new(std::cell::Cell::new(false));
-        #[cfg(windows)]
+        #[cfg(edge)]
         let clicked = gesture.clone();
         let (me, core) = (self.me.clone(), self.core.clone());
 
@@ -409,9 +501,9 @@ impl App {
             })
             .with_download_completed_handler(move |url, _, ok| end(Event::DownloadEnd(url, ok)))
             .with_new_window_req_handler(move |url, _features| {
-                #[cfg(windows)]
+                #[cfg(edge)]
                 let by_user = clicked.get();
-                #[cfg(not(windows))]
+                #[cfg(not(edge))]
                 let by_user = true;
                 // Fenster ohne Klick verwerfen, und auch angeklickte, wenn ihr Ziel Werbung ist.
                 let settings = core.call("settings", &json!({})).unwrap_or_default();
@@ -423,7 +515,7 @@ impl App {
                     send(Event::Blocked(id));
                     return NewWindowResponse::Deny;
                 }
-                #[cfg(windows)]
+                #[cfg(edge)]
                 if let Some(app) = opener {
                     // Echte Fensterbeziehung erhalten, sonst scheitern Anmeldungen per Pop-up.
                     if let Ok(mut app) = app.try_borrow_mut() {
@@ -439,18 +531,18 @@ impl App {
             })
             .with_bounds(placeholder());
         let view = child(shared_options(builder), &self.window)?;
-        #[cfg(windows)]
+        #[cfg(edge)]
         let hooks = crate::win::Hooks::attach(&view, id, self.core.clone(), self.proxy.clone(), gesture).map_err(err)?;
         let t = self.tab(id).ok_or("Tab geschlossen")?;
         t.view = Some(view);
-        #[cfg(windows)]
+        #[cfg(edge)]
         {
             t.hooks = Some(hooks);
         }
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(edge)]
     fn adopt_popup(&mut self, opener: u32, url: &str) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2> {
         use wry::WebViewExtWindows;
         let id = self.push_tab(url, Some(opener));
@@ -542,6 +634,42 @@ impl App {
                     t.blocked += 1;
                 }
             }
+            #[cfg(servo)]
+            Event::Wake => return self.engine.spin(),
+            #[cfg(servo)]
+            Event::Emit(kind, data) => return self.emit(kind, data),
+            #[cfg(servo)]
+            Event::Control { tab, key, kind, rect, mut data } => {
+                // Menüs verborgener Tabs beantwortet niemand.
+                if tab != 0 && tab != self.active {
+                    return self.engine.answer(key, &Value::Null);
+                }
+                if kind == "file" {
+                    return self.engine.pick_files(key);
+                }
+                let scale = self.window.scale_factor();
+                let [x, y, w, h] = rect.map(|v| v as f64 / scale);
+                let frame = if self.window.is_maximized() || self.fullscreen { 0.0 } else { FRAME };
+                let (left, top) = if tab == 0 { (0.0, 0.0) } else { (frame, if self.fullscreen { 0.0 } else { self.top }) };
+                if !data.is_object() {
+                    data = json!({});
+                }
+                data["key"] = json!(key);
+                data["kind"] = json!(kind);
+                data["rect"] = json!([x + left, y + top, w, h]);
+                return self.emit("control", data);
+            }
+            #[cfg(servo)]
+            Event::Files(key, paths) => return self.engine.files(key, &paths),
+            #[cfg(servo)]
+            Event::Adopt(opener, Handle(view)) => {
+                let id = self.push_tab("about:blank", Some(opener));
+                self.engine.adopt(&view, id);
+                self.tab(id).expect("neu").view = Some(view);
+                self.active = id;
+                self.relayout();
+                self.focus_page();
+            }
             Event::OpenTab(url) => {
                 let id = self.push_tab(&url, Some(self.active));
                 self.select(id);
@@ -555,7 +683,7 @@ impl App {
             }
             Event::Key(action) => {
                 if matches!(action, "address" | "find" | "history" | "bookmarks" | "downloads" | "new_tab") {
-                    let _ = self.ui.focus();
+                    self.focus_ui();
                 }
                 self.emit("key", json!(action));
                 return;
@@ -577,6 +705,11 @@ impl App {
             }
         }
         self.dirty = true;
+    }
+
+    #[cfg(servo)]
+    pub fn input(&mut self, event: &tao::event::WindowEvent) {
+        self.engine.input(event, &self.window);
     }
 
     fn set_fullscreen(&mut self, on: bool) {
@@ -624,9 +757,13 @@ impl App {
             let core = self.core.clone();
             let refresh = matches!(method.as_str(), "shield_site" | "set" | "filters_update");
             self.background(id, move || core.call(&method, &args));
-            #[cfg(windows)]
+            #[cfg(edge)]
             if refresh {
                 self.tabs.iter().filter_map(|t| t.hooks.as_ref()).for_each(|h| h.reset());
+            }
+            #[cfg(servo)]
+            if refresh {
+                self.tabs.iter().filter_map(|t| t.view.as_ref()).for_each(WebView::reset_filters);
             }
             self.dirty |= refresh;
             return;
@@ -693,7 +830,7 @@ impl App {
                 let id = self.push_tab(&url, None);
                 self.select(id);
                 if url.is_empty() {
-                    let _ = self.ui.focus();
+                    self.focus_ui();
                 }
             }
             "tab_close" => self.close(id),
@@ -724,14 +861,20 @@ impl App {
             "overlay" => {
                 if a["on"].as_bool() == Some(true) {
                     let shown = !self.overlay;
-                    #[cfg(windows)]
+                    #[cfg(edge)]
                     let proxy = self.proxy.clone();
-                    #[cfg(windows)]
+                    #[cfg(edge)]
                     if let Some(v) = self.current().and_then(|t| t.view.as_ref()).filter(|_| shown) {
                         if crate::win::snapshot(v, proxy).is_ok() {
                             return Ok(Value::Null);
                         }
                     }
+                    #[cfg(servo)]
+                    if shown {
+                        self.engine.snapshot();
+                        return Ok(Value::Null);
+                    }
+                    #[cfg(not(servo))]
                     if shown {
                         let _ = self.proxy.send_event(Event::Snapshot(None));
                     }
@@ -744,9 +887,9 @@ impl App {
             "overlay_ready" => {
                 self.overlay = true;
                 self.relayout();
-                let _ = self.ui.focus();
+                self.focus_ui();
             }
-            "focus_ui" => self.ui.focus().map_err(err)?,
+            "focus_ui" => self.focus_ui(),
             "focus_page" => self.focus_page(),
             "win_min" => self.window.set_minimized(true),
             "win_max" => {
@@ -754,7 +897,11 @@ impl App {
                 self.relayout();
             }
             "win_close" => self.quit = true,
-            "win_drag" => self.window.drag_window().map_err(err)?,
+            "win_drag" => {
+                self.window.drag_window().map_err(err)?;
+                #[cfg(servo)]
+                self.engine.release();
+            }
             "win_resize" => {
                 use ResizeDirection::*;
                 let dir = match a["dir"].as_str().unwrap_or("") {
@@ -769,6 +916,8 @@ impl App {
                     d => return Err(format!("Richtung {d}")),
                 };
                 self.window.drag_resize_window(dir).map_err(err)?;
+                #[cfg(servo)]
+                self.engine.release();
             }
             "fullscreen" => self.set_fullscreen(!self.fullscreen),
             "downloads" => {
@@ -783,7 +932,12 @@ impl App {
                 let login = self.core.call("vault_get", a)?;
                 copy_secret(login["password"].as_str().unwrap_or("").to_string())?;
             }
+            #[cfg(not(servo))]
             "clear_data" => self.ui.clear_all_browsing_data().map_err(err)?,
+            #[cfg(servo)]
+            "clear_data" => self.engine.clear_data(),
+            #[cfg(servo)]
+            "control" => self.engine.answer(a["key"].as_u64().unwrap_or(0), &a["value"]),
             _ => return self.page_call(name, a),
         }
         Ok(Value::Null)
@@ -825,6 +979,7 @@ impl App {
 }
 
 /// Größe bis zum ersten `relayout`; X11 lehnt Fenster der Größe 0 ab.
+#[cfg(not(servo))]
 fn placeholder() -> Rect {
     Rect { position: LogicalPosition::new(0.0, 0.0).into(), size: LogicalSize::new(100.0, 100.0).into() }
 }
@@ -832,8 +987,9 @@ fn placeholder() -> Rect {
 /// WebView2 lehnt eine zweite Webview im selben Profil ab, wenn ihre Startoptionen abweichen;
 /// Oberfläche und Seiten müssen sie deshalb teilen. Ersetzt außerdem die Vorgabe von wry, die den
 /// Phishing-Schutz (SmartScreen) abschaltet und Autoplay erlaubt.
+#[cfg(not(servo))]
 fn shared_options(builder: WebViewBuilder) -> WebViewBuilder {
-    #[cfg(windows)]
+    #[cfg(edge)]
     let builder = {
         use wry::WebViewBuilderExtWindows;
         builder.with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=user-gesture-required")
@@ -843,6 +999,7 @@ fn shared_options(builder: WebViewBuilder) -> WebViewBuilder {
     builder
 }
 
+#[cfg(not(servo))]
 fn child(builder: WebViewBuilder, window: &Window) -> Result<WebView, String> {
     builder.build_as_child(window).map_err(err)
 }

@@ -226,13 +226,14 @@ let covered = false; // Eine Ebene verdeckt die Seite; dann braucht nichts zu sc
 /** Meldet dem Host, welche Flächen über der Seite stehen bleiben sollen. */
 function floats() {
     $('#card').classList.toggle('show', !!card && !covered);
-    const rects = [...document.querySelectorAll('#card.show, .toast')].map(e => {
-        const box = e.id === 'card' ? { x: 0, y: 0 } : { x: $('#toasts').offsetLeft, y: $('#toasts').offsetTop };
+    const rects = [...document.querySelectorAll('#card.show, #ctl.show, .toast')].map(e => {
+        const box = e.id ? { x: 0, y: 0 } : { x: $('#toasts').offsetLeft, y: $('#toasts').offsetTop };
         return [box.x + e.offsetLeft, box.y + e.offsetTop, e.offsetWidth, e.offsetHeight];
     });
     host('float', { rects });
 }
 new ResizeObserver(floats).observe($('#card'));
+new ResizeObserver(floats).observe($('#ctl'));
 new ResizeObserver(floats).observe($('#toasts'));
 addEventListener('resize', floats);
 function showCard(next, title, ...kids) {
@@ -300,6 +301,54 @@ async function offerFill(force) {
     })), h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => { closeCard(); openView('vault'); } }, 'Alle Passwörter')));
     return true;
 }
+// ---------- Auswahllisten, Menüs und Dialoge der Seite (nur Rust-Engine) ----------
+let control = null;
+function hideControl(key) {
+    if (!control || (key !== undefined && control.key !== key)) return;
+    control = null;
+    $('#ctl').classList.remove('show');
+    floats();
+}
+function answer(value) {
+    const key = control?.key;
+    hideControl();
+    if (key !== undefined) { host('control', { key, value }); host('focus_page'); }
+}
+function showControl(c) {
+    if (control) answer(null);
+    control = c;
+    const box = $('#ctl'), [x, y, w, hgt] = c.rect;
+    box.className = 'glass ' + c.kind;
+    if (c.kind === 'dialog' || c.kind === 'color') {
+        const input = c.form === 'prompt' || c.kind === 'color' ? h('input', { type: 'text', value: c.value || '', onkeydown: e => {
+            if (e.key === 'Enter') done(); else if (e.key === 'Escape') answer(null);
+        } }) : null;
+        const done = () => answer(input ? input.value : true);
+        let from = ''; try { from = new URL(c.page).hostname; } catch { /* leere Seite */ }
+        box.replaceChildren(h('b', {}, c.kind === 'color' ? 'Farbe als #rrggbb' : `${from || 'Diese Seite'} meldet`), h('p', {}, c.text || ''), input || '', h('div', { class: 'acts' },
+            c.form === 'alert' ? '' : h('button', { class: 'btn', onclick: () => answer(null) }, 'Abbrechen'), h('button', { class: 'btn pri', onclick: done }, 'OK')));
+        host('focus_ui');
+        setTimeout(() => (input || box.querySelector('.pri')).focus(), 30);
+    } else {
+        const picked = new Set(c.selected || []);
+        box.replaceChildren(...c.items.map(i => i.group ? h('small', {}, i.label) : h('button', { disabled: i.off, class: picked.has(i.id) ? 'on' : '', onclick: e => {
+            if (!c.multiple) return answer(c.kind === 'select' ? [i.id] : i.id);
+            if (!picked.delete(i.id)) picked.add(i.id);
+            e.currentTarget.classList.toggle('on');
+        } }, i.label)), c.multiple ? h('button', { class: 'btn pri', onclick: () => answer([...picked]) }, 'Fertig') : '');
+        box.style.minWidth = c.kind === 'select' ? w + 'px' : '210px';
+    }
+    box.classList.add('show');
+    if (c.items) {
+        const top = y + hgt + 4, up = top + box.offsetHeight > innerHeight - 8;
+        box.style.left = Math.max(8, Math.min(x, innerWidth - box.offsetWidth - 8)) + 'px';
+        box.style.top = Math.max(8, up ? y - box.offsetHeight - 4 : top) + 'px';
+        box.querySelector('.on')?.scrollIntoView({ block: 'center' });
+    } else box.style.left = box.style.top = '';
+    floats();
+}
+addEventListener('mousedown', e => { if (control && control.kind !== 'dialog' && !e.target.closest('#ctl')) answer(null); }, true);
+
 // ---------- Neue Version ----------
 let later = ''; // Version, die der Nutzer gerade nicht wollte
 async function lookForUpdate(asked) {
@@ -875,6 +924,8 @@ window.__event = async (type, data) => {
     else if (type === 'login_submit') offerSave(data);
     else if (type === 'update_progress') updateBar?.style.setProperty('width', data + '%');
     else if (type === 'toast') toast(data);
+    else if (type === 'control') showControl(data);
+    else if (type === 'control_hide') hideControl(data);
     else if (type === 'downloads' && view === 'downloads') openView('downloads');
 };
 (async () => {
