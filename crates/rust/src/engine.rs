@@ -2,6 +2,7 @@
 //! einem Bild zusammengesetzt. Gegenstück zu wry und `win.rs` der WebView2-Ausgabe.
 
 use crate::app::Event;
+use crate::cookies::Keeper;
 use crate::keys;
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use dpi::PhysicalSize;
@@ -14,6 +15,7 @@ use servo::*;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tao::event::{ElementState, MouseScrollDelta, WindowEvent};
@@ -23,6 +25,11 @@ use tao::window::Window;
 use url::Url;
 
 type Proxy = EventLoopProxy<Event>;
+/// So lange braucht ein Fokuswechsel höchstens bis in die Seite.
+const SETTLE: Duration = Duration::from_millis(40);
+/// Servo 0.9 schließt eine Auswahlliste, sobald ihr Feld den Fokus bekommt, also beim ersten Klick
+/// sofort wieder. Der Fokus muss deshalb vor dem Öffnen da sein.
+const SELECT_FIX: &str = "addEventListener('mousedown',e=>{const s=e.target?.closest?.('select');if(s&&document.activeElement!==s)s.focus()},true);";
 const UI: &str = "http://oxide.localhost/";
 /// Endungen, die heruntergeladen statt angezeigt werden; Servo kennt noch keine Downloads.
 const FILES: &[&str] = &[
@@ -34,14 +41,24 @@ fn err(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
 }
 
+/// Diagnose auf der Fehlerausgabe, nur mit gesetztem `OXIDE_LOG`.
+fn log(text: impl FnOnce() -> String) {
+    if std::env::var_os("OXIDE_LOG").is_some() {
+        eprintln!("{}", text());
+    }
+}
+
 #[derive(Clone)]
-struct Waker(Proxy);
+struct Waker(Proxy, Arc<AtomicBool>);
 impl EventLoopWaker for Waker {
     fn clone_box(&self) -> Box<dyn EventLoopWaker> {
         Box::new(self.clone())
     }
     fn wake(&self) {
-        let _ = self.0.send_event(Event::Wake);
+        // Ein Weckruf genügt; ein voller Briefkasten ließe Maus und Tastatur verhungern.
+        if !self.1.swap(true, Ordering::AcqRel) {
+            let _ = self.0.send_event(Event::Wake);
+        }
     }
 }
 
@@ -63,6 +80,7 @@ struct Shared {
     /// Letzter Klick oder Tastendruck: Nur kurz danach gilt ein neues Fenster als gewollt.
     touched: Cell<Instant>,
     cursor: Cell<Cursor>,
+    cookies: Keeper,
 }
 
 impl Shared {
@@ -80,6 +98,7 @@ struct View {
     ctx: Rc<OffscreenRenderingContext>,
     fbo: Cell<Option<glow::NativeFramebuffer>>,
     visible: Cell<bool>,
+    focused: Cell<bool>,
     dirty: Rc<Cell<bool>>,
     delegate: Rc<Delegate>,
 }
@@ -219,6 +238,21 @@ impl WebViewDelegate for Delegate {
         }
     }
 
+    /// Zurück und Vorwärts holen Seiten aus dem Speicher; sie melden Adresse und Titel nicht noch einmal.
+    fn notify_traversal_complete(&self, web: servo::WebView, _: TraversalId) {
+        let (id, Some(url)) = (self.id.get(), web.url()) else { return };
+        *self.page.borrow_mut() = url.to_string();
+        self.shared.send(Event::Url(id, url.into()));
+        self.shared.send(Event::History(id, web.can_go_back(), web.can_go_forward()));
+        self.shared.send(Event::Loading(id, false));
+        let proxy = self.shared.proxy.clone();
+        web.evaluate_javascript("document.title", move |title| {
+            if let Ok(JSValue::String(title)) = title {
+                let _ = proxy.send_event(Event::Title(id, title));
+            }
+        });
+    }
+
     fn notify_closed(&self, _: servo::WebView) {
         if !self.is_ui() {
             self.shared.send(Event::CloseTab(self.id.get()));
@@ -279,6 +313,7 @@ impl WebViewDelegate for Delegate {
         if !url.starts_with("http") {
             return;
         }
+        self.shared.cookies.visit(request.url.as_url());
         let id = self.id.get();
         let kind = kind_of(&format!("{:?}", request.destination));
         let main = request.is_for_main_frame && kind == "document";
@@ -325,8 +360,7 @@ impl WebViewDelegate for Delegate {
                 let source = web.url().map(String::from).unwrap_or_default();
                 self.shared.send(Event::Page { tab: self.id.get(), source, body: body.into() });
             }
-            None if self.is_ui() || std::env::var_os("OXIDE_LOG").is_some() => eprintln!("[{} {level:?}] {message}", self.id.get()),
-            None => {}
+            None => log(|| format!("[{} {level:?}] {message}", self.id.get())),
         }
     }
 
@@ -373,6 +407,7 @@ impl WebViewDelegate for Delegate {
             EmbedderControl::FilePicker(_) => ("file", Default::default(), Value::Null),
             _ => return,
         };
+        log(|| format!("Steuerelement {kind} {data}"));
         let key = self.shared.next.get();
         self.shared.next.set(key + 1);
         self.shared.controls.borrow_mut().push((key, control.id(), control));
@@ -382,6 +417,7 @@ impl WebViewDelegate for Delegate {
     }
 
     fn hide_embedder_control(&self, _: servo::WebView, id: EmbedderControlId) {
+        log(|| format!("Steuerelement weg {id:?}"));
         let mut controls = self.shared.controls.borrow_mut();
         if let Some(i) = controls.iter().position(|c| c.1 == id) {
             let (key, ..) = controls.remove(i);
@@ -424,7 +460,12 @@ fn png(icon: &Image) -> Option<Vec<u8>> {
 
 impl WebView {
     pub fn evaluate_script(&self, script: &str) -> Result<(), String> {
-        self.0.web.evaluate_javascript(script, |_| {});
+        let start: String = script.chars().take(60).collect();
+        self.0.web.evaluate_javascript(script, move |result| {
+            if let Err(e) = result {
+                log(|| format!("Skript {start}: {e:?}"));
+            }
+        });
         Ok(())
     }
     pub fn load_url(&self, url: &str) -> Result<(), String> {
@@ -477,9 +518,6 @@ impl WebView {
             self.0.delegate.content.remove_script(script);
         }
     }
-    pub fn stop(&self) -> Result<(), String> {
-        self.evaluate_script("window.stop()")
-    }
     fn same(&self, other: &WebView) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
@@ -508,8 +546,18 @@ fn inside(a: Area, x: f64, y: f64) -> bool {
     x >= a[0] as f64 && y >= a[1] as f64 && x < (a[0] + a[2]) as f64 && y < (a[1] + a[3]) as f64
 }
 
+fn inside_any(areas: &[Area], at: (f64, f64)) -> bool {
+    areas.iter().any(|a| inside(*a, at.0, at.1))
+}
+
+fn is_menu(c: &EmbedderControl) -> bool {
+    matches!(c, EmbedderControl::SelectElement(_) | EmbedderControl::ContextMenu(_))
+}
+
 pub struct Engine {
+    pub dir: PathBuf,
     servo: Servo,
+    woken: Arc<AtomicBool>,
     window: Rc<WindowRenderingContext>,
     shared: Rc<Shared>,
     ui: Option<WebView>,
@@ -524,6 +572,9 @@ pub struct Engine {
     /// Webview, in der eine Maustaste gedrückt wurde: Sie bekommt auch Ziehen und Loslassen.
     held: Option<WebView>,
     hovered: Option<WebView>,
+    /// Bis dahin gilt der letzte Fokuswechsel als unterwegs.
+    settled: Instant,
+    late: Vec<(WebView, InputEvent)>,
     mods: ModifiersState,
     shown_cursor: Cursor,
 }
@@ -573,12 +624,13 @@ impl Engine {
         let context = Rc::new(context.map_err(|e| format!("Grafik konnte nicht gestartet werden: {e:?}"))?);
         context.make_current().map_err(err)?;
         let opts = Opts {
-            config_dir: Some(dir),
+            config_dir: Some(dir.clone()),
             // Nur für Tests hinter einem Proxy mit eigenem Zertifikat.
             certificate_path: std::env::var("OXIDE_CA").ok().filter(|_| cfg!(debug_assertions)),
             ..Default::default()
         };
-        let servo = ServoBuilder::default().opts(opts).preferences(preferences()).event_loop_waker(Box::new(Waker(proxy.clone()))).build();
+        let woken = Arc::new(AtomicBool::new(false));
+        let servo = ServoBuilder::default().opts(opts).preferences(preferences()).event_loop_waker(Box::new(Waker(proxy.clone(), woken.clone()))).build();
         let mut seed = [0u8; 16];
         rustls::crypto::aws_lc_rs::default_provider().secure_random.fill(&mut seed).map_err(err)?;
         let shared = Rc::new(Shared {
@@ -591,9 +643,13 @@ impl Engine {
             next: Cell::new(1),
             touched: Cell::new(Instant::now() - Duration::from_secs(9)),
             cursor: Cell::new(Cursor::Default),
+            cookies: Keeper::new(&dir),
         });
+        shared.cookies.start(servo.site_data_manager());
         Ok(Engine {
+            dir,
             servo,
+            woken,
             window: context,
             shared,
             ui: None,
@@ -606,12 +662,15 @@ impl Engine {
             pointer: (-1.0, -1.0),
             held: None,
             hovered: None,
+            settled: Instant::now(),
+            late: Vec::new(),
             mods: ModifiersState::default(),
             shown_cursor: Cursor::Default,
         })
     }
 
-    fn build(&self, id: u32, script: String, popup: Option<CreateNewWebViewRequest>, opener: Option<String>) -> WebView {
+    /// `url` gehört in den Aufbau: Ein `load` gleich danach verlöre gegen die leere Startseite.
+    fn build(&self, id: u32, script: String, url: Option<Url>, popup: Option<(CreateNewWebViewRequest, String)>) -> WebView {
         let size = PhysicalSize::new(self.area[2].max(1) as u32, self.area[3].max(1) as u32);
         let ctx = Rc::new(self.window.offscreen_context(size));
         let content = Rc::new(UserContentManager::new(&self.servo));
@@ -624,19 +683,19 @@ impl Engine {
             page: RefCell::default(),
             scripts: RefCell::default(),
             content: content.clone(),
-            popup_of: RefCell::new(opener),
+            popup_of: RefCell::new(popup.as_ref().map(|p| p.1.clone())),
             page_zoomed: Cell::new(1.0),
         });
-        let fresh = popup.is_none();
         let builder = match popup {
-            Some(request) => request.builder(ctx.clone()),
+            Some((request, _)) => request.builder(ctx.clone()),
             None => WebViewBuilder::new(&self.servo, ctx.clone()),
         };
         let mut builder = builder.delegate(delegate.clone()).hidpi_scale_factor(Scale::new(self.scale)).user_content_manager(content);
-        if fresh {
-            builder = builder.url(Url::parse(if id == 0 { UI } else { "about:blank" }).expect("fest"));
+        if let Some(url) = url {
+            delegate.prepare(url.as_str());
+            builder = builder.url(url);
         }
-        let view = WebView(Rc::new(View { web: builder.build(), ctx, fbo: Cell::new(None), visible: Cell::new(id == 0), dirty, delegate }));
+        let view = WebView(Rc::new(View { web: builder.build(), ctx, fbo: Cell::new(None), visible: Cell::new(id == 0), focused: Cell::new(false), dirty, delegate }));
         if id != 0 {
             view.0.web.hide();
         }
@@ -645,35 +704,38 @@ impl Engine {
 
     pub fn ui(&mut self) -> WebView {
         let key = json!(self.shared.key);
-        let script = format!("(()=>{{const say=console.debug.bind(console);window.ipc={{postMessage:m=>say({key}+m)}};}})();");
-        let view = self.build(0, script, None, None);
+        let script = format!("{SELECT_FIX}(()=>{{const say=console.debug.bind(console);window.ipc={{postMessage:m=>say({key}+m)}};}})();");
+        let view = self.build(0, script, Url::parse(UI).ok(), None);
         view.0.web.set_focused(true);
+        view.0.focused.set(true);
         self.ui = Some(view.clone());
         view
     }
 
     fn page_script(&self) -> String {
         format!(
-            "(()=>{{if(window!==top)return;const say=console.debug.bind(console),__oxform=m=>say({}+JSON.stringify(m));{}\n}})();",
+            "{SELECT_FIX}(()=>{{if(window!==top)return;const say=console.debug.bind(console),__oxform=m=>say({}+JSON.stringify(m));{}\n}})();",
             json!(self.shared.key),
             oxide_core::FORMS_JS
         )
     }
 
-    pub fn page(&self, id: u32) -> WebView {
-        self.build(id, self.page_script(), None, None)
+    pub fn page(&self, id: u32, url: &str) -> WebView {
+        self.build(id, self.page_script(), Url::parse(url).ok(), None)
     }
 
     /// Lässt Servo arbeiten und erledigt danach, was dabei liegen geblieben ist.
     pub fn spin(&mut self) {
+        self.woken.store(false, Ordering::Release);
         self.servo.spin_event_loop();
+        self.shared.cookies.save(self.servo.site_data_manager());
         let tasks: Vec<_> = self.shared.tasks.borrow_mut().drain(..).collect();
         for task in tasks {
             match task {
                 Task::Popup { opener, request } => {
                     let from = self.page.as_ref().map(|p| p.0.delegate.page.borrow().clone()).unwrap_or_default();
                     // Die Nummer vergibt gleich die App; bis dahin läuft hier nichts weiter.
-                    let view = self.build(u32::MAX, self.page_script(), Some(request), Some(from));
+                    let view = self.build(u32::MAX, self.page_script(), None, Some((request, from)));
                     self.shared.send(Event::Adopt(opener, Handle(view)));
                 }
                 Task::Download { url, referrer } => self.download(url, referrer),
@@ -713,7 +775,8 @@ impl Engine {
                 std::io::copy(&mut r.body_mut().as_reader(), &mut file).map_err(err)?;
                 std::fs::rename(&part, &path).map_err(err)
             });
-            if result.is_err() {
+            if let Err(e) = &result {
+                log(|| format!("Download {url}: {e}"));
                 let _ = std::fs::remove_file(&part);
             }
             send(Event::DownloadEnd(url.to_string(), result.is_ok()));
@@ -828,14 +891,40 @@ impl Engine {
     pub fn focus(&mut self, ui: bool) {
         self.focus_ui = ui || self.page.is_none();
         for (v, on) in [(&self.ui, self.focus_ui), (&self.page, !self.focus_ui)] {
-            if let Some(v) = v {
+            if let Some(v) = v.as_ref().filter(|v| v.0.focused.replace(on) != on) {
                 v.0.web.set_focused(on);
+                self.settled = Instant::now() + SETTLE;
             }
         }
     }
 
+    /// Schickt ein Mausereignis ab, nach einem Fokuswechsel kurz verzögert: Käme er erst danach an,
+    /// schlösse Servo die eben geöffnete Auswahlliste gleich wieder.
+    fn mouse(&mut self, v: &WebView, event: InputEvent) {
+        if self.late.is_empty() && Instant::now() >= self.settled {
+            v.0.web.notify_input_event(event);
+        } else {
+            self.late.push((v.clone(), event));
+        }
+    }
+
+    /// Holt Verzögertes nach; liefert die Restwartezeit.
+    pub fn catch_up(&mut self) -> Option<Duration> {
+        if self.late.is_empty() {
+            return None;
+        }
+        let rest = self.settled.saturating_duration_since(Instant::now());
+        if !rest.is_zero() {
+            return Some(rest);
+        }
+        for (v, event) in std::mem::take(&mut self.late) {
+            v.0.web.notify_input_event(event);
+        }
+        None
+    }
+
     fn at(&self, x: f64, y: f64) -> Option<WebView> {
-        let on_page = inside(self.area, x, y) && !self.floats.iter().any(|f| inside(*f, x, y));
+        let on_page = inside(self.area, x, y) && !inside_any(&self.floats, (x, y));
         self.page.clone().filter(|_| on_page).or_else(|| self.ui.clone())
     }
 
@@ -849,7 +938,8 @@ impl Engine {
         if let Some(old) = self.hovered.take().filter(|o| !o.same(&v)) {
             old.0.web.notify_input_event(InputEvent::MouseLeftViewport(MouseLeftViewportEvent::default()));
         }
-        v.0.web.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(self.point(&v))));
+        let event = InputEvent::MouseMove(MouseMoveEvent::new(self.point(&v)));
+        self.mouse(&v, event);
         self.hovered = Some(v);
     }
 
@@ -857,11 +947,12 @@ impl Engine {
     pub fn release(&mut self) {
         if let Some(v) = self.held.take() {
             let up = MouseButtonEvent::new(MouseButtonAction::Up, MouseButton::Primary, self.point(&v));
-            v.0.web.notify_input_event(InputEvent::MouseButton(up));
+            self.mouse(&v, InputEvent::MouseButton(up));
         }
     }
 
     pub fn input(&mut self, event: &WindowEvent, window: &Window) {
+        if std::env::var_os("OXIDE_EVENTS").is_some() { eprintln!("{event:?}"); }
         match event {
             WindowEvent::ModifiersChanged(m) => self.mods = *m,
             WindowEvent::CursorMoved { position, .. } => {
@@ -893,11 +984,16 @@ impl Engine {
                     if !ui && self.dismiss() {
                         return;
                     }
-                    self.focus(ui);
+                    // Eine Liste der Seite schließt sich, wenn diese den Fokus verliert.
+                    let menu = ui && inside_any(&self.floats, self.pointer) && self.shared.controls.borrow().iter().any(|c| is_menu(&c.2));
+                    if !menu {
+                        self.focus(ui);
+                    }
                     self.held = Some(v.clone());
                 }
                 let action = if down { MouseButtonAction::Down } else { MouseButtonAction::Up };
-                v.0.web.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(action, button, self.point(&v))));
+                let event = InputEvent::MouseButton(MouseButtonEvent::new(action, button, self.point(&v)));
+                self.mouse(&v, event);
                 if !down {
                     self.held = None;
                     self.moved();
@@ -927,6 +1023,7 @@ impl Engine {
                 } else {
                     self.mods = ModifiersState::default();
                     for v in self.ui.iter().chain(&self.page) {
+                        v.0.focused.set(false);
                         v.0.web.set_focused(false);
                     }
                 }
@@ -974,7 +1071,7 @@ impl Engine {
         let before = controls.len();
         let (gone, kept): (Vec<_>, Vec<_>) = controls
             .drain(..)
-            .partition(|c| matches!(c.2, EmbedderControl::SelectElement(_) | EmbedderControl::ContextMenu(_) | EmbedderControl::ColorPicker(_)));
+            .partition(|c| is_menu(&c.2));
         *controls = kept;
         gone.iter().for_each(|c| self.shared.emit("control_hide", json!(c.0)));
         controls.len() != before
@@ -982,6 +1079,7 @@ impl Engine {
 
     /// Antwort des Nutzers aus der Oberfläche; `Null` bricht ab.
     pub fn answer(&self, key: u64, value: &Value) {
+        log(|| format!("Antwort {key} {value}"));
         let mut controls = self.shared.controls.borrow_mut();
         let Some(i) = controls.iter().position(|c| c.0 == key) else { return };
         let (_, _, control) = controls.remove(i);

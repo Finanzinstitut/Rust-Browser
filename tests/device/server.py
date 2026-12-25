@@ -24,6 +24,11 @@ fetch('/result?'+encodeURIComponent(JSON.stringify(r)))})()</script>"""
 LOGIN = b"""<!doctype html><meta name=viewport content='width=device-width'><title>Anmeldung</title><body style='background:#eef3ff;font:20px system-ui;padding:24px'><h1>Anmeldung</h1>
 <form><input name=user autocomplete=username style='font:inherit;padding:12px;display:block;margin:12px 0'><input type=password autocomplete=current-password style='font:inherit;padding:12px'></form><script>
 document.querySelector('[type=password]').addEventListener('input',e=>fetch('/result?'+encodeURIComponent(JSON.stringify({ausgefuellt:[document.forms[0].user.value,e.target.value]}))))</script>"""
+FORMS = """<!doctype html><title>Formulare</title><style>body{font:20px system-ui;padding:20px;background:#eef;height:3000px}body>*{position:absolute;left:30px}select,button,input{font:inherit;padding:8px;width:260px}</style>
+<select id=s style="top:20px"><option>Eins<option>Zwei<option>Drei</select><button style="top:90px" onclick="log('confirm '+confirm('Wirklich löschen?'))">Fragen</button>
+<button style="top:160px" onclick="log('prompt '+prompt('Dein Name?','Lena'))">Eingabe</button><a style="top:230px" href="/zwei" target=_blank>Neuer Tab</a>
+<a style="top:280px" href="/datei.zip">Datei laden</a><input id=t style="top:330px" placeholder=Text><button style="top:400px" onclick="log('fenster '+!!window.open('/login'))">Fenster</button><video id=v style="top:470px;width:260px;height:120px" controls></video>
+<script>const log=t=>fetch('/result?'+encodeURIComponent(t));s.onchange=()=>log('auswahl '+s.value);t.oninput=()=>log('text '+t.value);onscroll=()=>log('scroll');document.addEventListener('paste',e=>log('paste '+e.clipboardData.getData('text')));document.cookie='merken=ja;max-age=99999';localStorage.merken='auch'</script>""".encode()
 GIF = bytes.fromhex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002014400 3b".replace(" ", ""))
 
 
@@ -40,6 +45,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             kind, body = "application/octet-stream", open(self.path[1:], "rb").read()
         elif self.path == "/login":
             body = LOGIN
+        elif self.path == "/formen":
+            body = FORMS
+        elif self.path == "/datei.zip":
+            kind, body = "application/zip", ("Cookie: " + self.headers.get("Cookie", "keiner")).encode()
         elif self.path == "/zwei":
             body = b"<!doctype html><meta name=viewport content='width=device-width'><title>Zweite Seite</title><body style='background:#0b3d2e;color:#fff;font:22px system-ui;padding:30px'><h1>Zweite Seite</h1>"
         self.send_response(200)

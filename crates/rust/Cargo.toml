@@ -17,6 +17,7 @@ path = "src/main.rs"
 media = ["servo/media-gstreamer"]
 
 [dependencies]
+aes-gcm = "0.10"
 base64 = "0.22"
 cookie = "0.18"
 dirs = "6"
@@ -27,6 +28,7 @@ http = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 keyboard-types = "0.8"
 oxide-core = { path = "../core" }
+rusqlite = "0.38"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -43,6 +45,7 @@ servo = { version = "0.9", features = ["no-wgl"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",

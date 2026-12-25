@@ -51,6 +51,20 @@ const paths = {
     imp: 'M12 3v10M8 9.500l4 4 4-4M4 14v4.500A2.500 2.500 0 0 0 6.500 21h11a2.500 2.500 0 0 0 2.500-2.500V14', trash: 'M5 7h14M10 7V4.500h4V7M7 7l1 13h8l1-13', copy: 'M9 9h11v11H9zM5 15H4V4h11v1', eye: 'M2.500 12C6 6 18 6 21.500 12 18 18 6 18 2.500 12M12 9.500a2.500 2.500 0 1 1 0 5 2.500 2.500 0 0 1 0-5',
     lock: 'M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 7 0v3', dice: 'M5 5h14v14H5zM9 9h.01M15 15h.01M12 12h.01M15 9h.01M9 15h.01', book: 'M6 4h12v16.500l-6-4-6 4z', fill: 'M4 20h4L19 9l-4-4L4 16z', file: 'M7 3h7l5 5v13H7zM14 3v5h5',
 };
+// Servo zeichnet Symbole ohne die Farben und Strichstärken aus dem Stylesheet; hier bekommen sie sie einzeln.
+if (navigator.userAgent.includes('Servo')) {
+    let wait = 0;
+    const tint = () => {
+        wait = 0;
+        for (const s of document.querySelectorAll('svg.ic')) {
+            const c = getComputedStyle(s), want = { stroke: c.color, fill: c.fill === 'none' ? 'none' : c.color, 'stroke-width': c.strokeWidth || '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
+            for (const k in want) if (s.getAttribute(k) !== want[k]) s.setAttribute(k, want[k]);
+        }
+    };
+    const soon = () => { wait ||= requestAnimationFrame(tint); };
+    new MutationObserver(soon).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'disabled'] });
+    addEventListener('transitionend', soon);
+}
 const icon = n => {
     const ns = 'http://www.w3.org/2000/svg';
     const s = document.createElementNS(ns, 'svg');
@@ -320,13 +334,12 @@ function showControl(c) {
     const box = $('#ctl'), [x, y, w, hgt] = c.rect;
     box.className = 'glass ' + c.kind;
     if (c.kind === 'dialog' || c.kind === 'color') {
-        const input = c.form === 'prompt' || c.kind === 'color' ? h('input', { type: 'text', value: c.value || '', onkeydown: e => {
-            if (e.key === 'Enter') done(); else if (e.key === 'Escape') answer(null);
-        } }) : null;
+        const input = c.form === 'prompt' || c.kind === 'color' ? h('input', { type: 'text', value: c.value || '' }) : null;
         const done = () => answer(input ? input.value : true);
         let from = ''; try { from = new URL(c.page).hostname; } catch { /* leere Seite */ }
         box.replaceChildren(h('b', {}, c.kind === 'color' ? 'Farbe als #rrggbb' : `${from || 'Diese Seite'} meldet`), h('p', {}, c.text || ''), input || '', h('div', { class: 'acts' },
             c.form === 'alert' ? '' : h('button', { class: 'btn', onclick: () => answer(null) }, 'Abbrechen'), h('button', { class: 'btn pri', onclick: done }, 'OK')));
+        box.onkeydown = e => { if (e.key === 'Escape') answer(null); else if (e.key === 'Enter' && !e.target.closest('button:not(.pri)')) { e.preventDefault(); done(); } };
         host('focus_ui');
         setTimeout(() => (input || box.querySelector('.pri')).focus(), 30);
     } else {
@@ -889,6 +902,7 @@ window.__event = async (type, data) => {
         const other = data.active !== state.active;
         const switched = other || (data.tabs.find(t => t.id === data.active)?.url !== current().url);
         state = data;
+        if (other && control) answer(null);
         if (switched && barKind) closeBar();
         if (switched && view && !first) closeOverlay();
         render();

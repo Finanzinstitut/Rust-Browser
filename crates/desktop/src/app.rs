@@ -129,6 +129,13 @@ fn err(e: impl std::fmt::Display) -> String {
 
 /// Die Dateien der Oberfläche.
 pub fn ui_file(path: &str) -> Option<(&'static str, &'static [u8])> {
+    // Beim Entwickeln direkt aus dem Ordner, ohne neu zu bauen.
+    #[cfg(all(debug_assertions, servo))]
+    if let Some(dir) = std::env::var_os("OXIDE_UI") {
+        let mime = if path.ends_with("css") { "text/css" } else if path.ends_with("js") { "text/javascript" } else { "text/html" };
+        let body = std::fs::read(PathBuf::from(dir).join(if path.is_empty() { "index.html" } else { path })).ok()?;
+        return Some((mime, body.leak()));
+    }
     Some(match path {
         "" => ("text/html", include_bytes!("../ui/index.html")),
         "style.css" => ("text/css", include_bytes!("../ui/style.css")),
@@ -430,6 +437,15 @@ impl App {
 
     fn load(&mut self, id: u32, url: &str) {
         if self.tab(id).is_some_and(|t| t.view.is_none()) {
+            #[cfg(servo)]
+            {
+                let view = self.engine.page(id, url);
+                let t = self.tab(id).expect("geprüft");
+                (t.view, t.url, t.loading) = (Some(view), url.into(), true);
+                self.dirty = true;
+                return;
+            }
+            #[cfg(not(servo))]
             if let Err(e) = self.create_view(id) {
                 return self.emit("toast", json!(e));
             }
@@ -445,13 +461,6 @@ impl App {
             let _ = v.load_url(url);
         }
         self.dirty = true;
-    }
-
-    #[cfg(servo)]
-    fn create_view(&mut self, id: u32) -> Result<(), String> {
-        let view = self.engine.page(id);
-        self.tab(id).ok_or("Tab geschlossen")?.view = Some(view);
-        Ok(())
     }
 
     #[cfg(not(servo))]
@@ -616,6 +625,15 @@ impl App {
                 }
             }
             Event::Loaded(id, url) => {
+                // Servo meldet Netzfehler nur als englische Seite mit diesem Titel.
+                #[cfg(servo)]
+                if let Some(t) = self.tab(id).filter(|t| t.title == "Error loading page") {
+                    t.loading = false;
+                    t.title = "Nicht erreichbar".into();
+                    let page = t.view.as_ref().map(|v| v.evaluate_script(include_str!("../ui/error.js")));
+                    self.dirty |= page.is_some();
+                    return;
+                }
                 if let Some(t) = self.tab(id) {
                     t.loading = false;
                     let title = t.title.clone();

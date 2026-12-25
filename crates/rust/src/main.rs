@@ -3,6 +3,7 @@
 
 #[path = "../../desktop/src/app.rs"]
 mod app;
+mod cookies;
 mod engine;
 mod keys;
 #[path = "../../desktop/src/release.rs"]
@@ -54,13 +55,18 @@ fn main() {
             a.save_session();
             drop(a);
             drop(shared);
-            app = None;
+            let dir = app.take().map(|a| a.borrow().engine.dir.clone());
+            // `app` ist fort, Servo hat gespeichert.
+            if let Some(dir) = dir {
+                cookies::Keeper::done(&dir);
+            }
             *flow = ControlFlow::Exit;
             return;
         }
         a.engine.paint(force);
         // Zustandsänderungen gebündelt an die Oberfläche geben.
-        *flow = match a.flush() {
+        let late = a.engine.catch_up();
+        *flow = match a.flush().into_iter().chain(late).min() {
             Some(wait) => ControlFlow::WaitUntil(Instant::now() + wait.min(Duration::from_millis(500))),
             None => ControlFlow::Wait,
         };
