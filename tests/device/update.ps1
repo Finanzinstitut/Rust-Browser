@@ -22,8 +22,10 @@ function Screen($name) {
     [Drawing.Graphics]::FromImage($img).CopyFromScreen(0, 0, 0, 0, $img.Size); $img.Save((Join-Path $Out "$name.png")); $img
 }
 $login = 'http://localtest.me:8098/login'
-$app = Start-Process (Resolve-Path $Old).Path -PassThru
-Start-Sleep 6
+$dir = "$env:LOCALAPPDATA\Programs\Oxide"
+Start-Process (Resolve-Path $Old).Path -ArgumentList '--install'
+Start-Sleep 12
+$app = Get-Process | Where-Object { $_.Path -eq "$dir\Oxide.exe" } | Select-Object -First 1
 Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -notlike '*--type=*' } | ForEach-Object { 'WebView2: ' + $_.CommandLine }
 try { (Invoke-WebRequest -TimeoutSec 5 http://127.0.0.1:9333/json).Content } catch { "Kein Zugang: $_" }
 Ui "await new Promise(r=>setTimeout(r,2500)); await send('vault_create',{password:'Regenbogen-47-Kiesel'}); await send('vault_store',{url:'$login',username:'lena',password:'geheim-1'}); await send('bookmark_toggle',{url:'$login',title:'Merken'}); await host('go',{url:'$login'}); return 'angelegt'"
@@ -33,7 +35,6 @@ Start-Sleep 3
 
 $setup = Start-Process (Resolve-Path $New).Path -ArgumentList '--install' -PassThru
 $setup.WaitForExit(40000) | Out-Null; Start-Sleep 6; $app.Refresh()
-$dir = "$env:LOCALAPPDATA\Programs\Oxide"
 $running = @(Get-Process | Where-Object { $_.Path -eq "$dir\Oxide.exe" })
 Check 'alte Version beendet' $app.HasExited
 Check 'neue Version laeuft' ($running.Count -eq 1) (Get-Content "$dir\version.txt")
