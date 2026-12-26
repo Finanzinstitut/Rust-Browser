@@ -169,6 +169,7 @@
   const H = {
     timer: D.timer1, frame: D.frame1, done: D.done1, called: D.called1,
     ready(s) { sure(doc, W.Event, "readystatechange"); if (s === "interactive") return; if (s === "content") { sure(doc, W.Event, "DOMContentLoaded", { bubbles: true }); return; } if (location.hash) jump(); sure(win, W.Event, "load"); sure(win, W.PageTransitionEvent, "pageshow"); },
+    motion(kind, name, secs, pseudo, n) { const t = kind.startsWith("t"); sure(n, t ? W.TransitionEvent : W.AnimationEvent, kind, { bubbles: true, cancelable: kind === "transitionend", [t ? "propertyName" : "animationName"]: name, elapsedTime: secs, pseudoElement: pseudo }); },
     loaded(ok, n) { sure(n, W.Event, ok ? "load" : "error"); },
     scrolled(_, n) { const d = n === doc || n === doc.documentElement || n === doc.body; sure(d ? doc : n, W.Event, "scroll", { bubbles: d }); },
     popped(s, u) { const old = D.here(); hstate = JSON.parse(s); D.moved(u); sure(win, W.PopStateEvent, "popstate", { state: hstate }); if (old.split("#")[1] !== u.split("#")[1]) sure(win, W.HashChangeEvent, "hashchange", { oldURL: old, newURL: u }); },

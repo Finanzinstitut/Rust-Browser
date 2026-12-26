@@ -9,6 +9,7 @@ pub mod image;
 pub mod js;
 pub mod inflate;
 pub mod layout;
+pub mod motion;
 pub mod page;
 pub mod paint;
 pub mod raster;

@@ -320,7 +320,7 @@ impl Layout<'_> {
                 c.y -= ay;
             }
             let (x, y) = (ax + c.x, ay + c.y);
-            let inner = if c.style.is_positioned() || !c.style.transform.is_empty() { (x + c.border[3], y + c.border[0], c.w - c.border[1] - c.border[3], c.h - c.border[0] - c.border[2]) } else { cb };
+            let inner = if c.style.is_positioned() || c.style.is_moved() { (x + c.border[3], y + c.border[0], c.w - c.border[1] - c.border[3], c.h - c.border[0] - c.border[2]) } else { cb };
             if depth < 2000 {
                 self.anchor(c, x, y, inner, depth + 1);
             }

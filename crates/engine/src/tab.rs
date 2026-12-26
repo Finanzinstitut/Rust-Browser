@@ -625,7 +625,7 @@ impl Tab {
 
     /// Wann spätestens wieder `tick` nötig ist, in Millisekunden
     pub fn due(&self) -> Option<f64> {
-        if self.vm.web.frames || !self.vm.page.is_fresh() || !self.vm.web.scripts.is_empty() || !self.load.waiting.is_empty() {
+        if self.vm.web.frames || self.vm.page.motion.active() || !self.vm.page.is_fresh() || !self.vm.web.scripts.is_empty() || !self.load.waiting.is_empty() {
             return Some(0.0);
         }
         let now = self.vm.web.now();
@@ -660,9 +660,29 @@ impl Tab {
                 self.settle();
             }
             self.layout();
+            self.motion();
         }
         self.images();
         self.vm.gc();
+    }
+
+    /// Übergänge und Animationen weiterbewegen und ihr Ende melden
+    fn motion(&mut self) {
+        let now = self.vm.web.now();
+        if self.vm.page.animate(now) {
+            self.dirty = true;
+            if !self.vm.page.is_fresh() {
+                flush(&mut self.vm);
+            }
+        }
+        for (id, part, kind, name, secs) in std::mem::take(&mut self.vm.page.motion.told) {
+            if !self.dom().connected(id) || name.starts_with('%') {
+                continue;
+            }
+            let part = ["", "::before", "::after"][usize::from(part)];
+            let _ = call(&mut self.vm, "motion", &[kind.into(), name.as_str().into(), Val::Num(f64::from(secs)), part.into()], Some(id));
+            self.settle();
+        }
     }
 
     pub fn layout(&mut self) {
@@ -1241,5 +1261,33 @@ mod tests {
         assert_eq!(absolute("@import 'y.css';a{b:url( ../i.png )}c{d:url(\"data:x,(\")}", &b), "@import 'https://a.de/css/y.css';a{b:url(\"https://a.de/i.png\")}c{d:url(\"data:x,(\")}");
         assert_eq!(data("data:text/plain;base64,SGFsbG8=").unwrap().body, b"Hallo");
         assert_eq!(data("data:,a%20b").unwrap().body, b"a b");
+    }
+
+    /// Ein Übergang braucht Zeit, meldet sein Ende und landet genau auf dem Ziel.
+    #[test]
+    fn transitions_and_animations_run() {
+        on_stack(|| {
+        let mut t = open("<style>#a{opacity:1;width:10px;transition:opacity 80ms linear,width .08s linear}#a.x{opacity:0;width:110px}@keyframes k{from{transform:translateX(0)}to{transform:translateX(100px)}}#b{animation:k 60ms linear both}</style><div id=a>A</div><div id=b>B</div><script>var l=[];for(const e of ['transitionend','animationstart','animationend'])addEventListener(e,v=>l.push(e+':'+(v.propertyName||v.animationName)))</script>", &[]);
+        t.tick(true);
+        js(&mut t, "a.offsetWidth;a.className='x';a.offsetWidth");
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        t.tick(true);
+        let part: f32 = js(&mut t, "getComputedStyle(a).opacity").parse().unwrap();
+        assert!(part > 0.05 && part < 0.8, "{part}");
+        assert!(t.vm.page.motion.active() && t.due() == Some(0.0));
+        std::thread::sleep(std::time::Duration::from_millis(70));
+        t.tick(true);
+        t.tick(true);
+        assert!(t.vm.errors.is_empty(), "{:?}", t.vm.errors);
+        assert_eq!(js(&mut t, "[getComputedStyle(a).opacity,a.offsetWidth,b.getBoundingClientRect().left-a.getBoundingClientRect().left,l.sort().join()].join('|')"), "0|110|100|animationend:k,animationstart:k,transitionend:opacity,transitionend:width");
+        assert!(!t.vm.page.motion.active());
+        js(&mut t, "a.animate([{opacity:1},{opacity:.5}],{duration:30}).finished.then(()=>l.push('fertig'))");
+        t.tick(true);
+        assert!(js(&mut t, "getComputedStyle(a).opacity").parse::<f32>().unwrap() > 0.4);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        t.tick(true);
+        t.tick(true);
+        assert_eq!(js(&mut t, "getComputedStyle(a).opacity+l.at(-1)"), "0fertig");
+        });
     }
 }

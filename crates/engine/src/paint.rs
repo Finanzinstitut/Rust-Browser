@@ -101,7 +101,7 @@ fn local(s: &Style, w: f32, h: f32) -> Matrix {
     let o = Matrix::shift(s.transform_origin.0.resolve(w), s.transform_origin.1.resolve(h));
     let back = Matrix::shift(-s.transform_origin.0.resolve(w), -s.transform_origin.1.resolve(h));
     let mut m = o;
-    for t in &s.transform {
+    for t in s.moves() {
         m = m.then(&match t {
             Move::Translate(x, y) => Matrix::shift(x.resolve(w), y.resolve(h)),
             Move::Scale(x, y) => Matrix::scale(*x, *y),
@@ -124,7 +124,7 @@ fn inside(round: &Round, b: &[f32; 4]) -> Round {
 
 /// Eigene Ebene: Alles darin bleibt beim Stapeln zusammen.
 fn is_context(s: &Style) -> bool {
-    s.opacity < 1.0 || !s.transform.is_empty() || matches!(s.position, Position::Fixed | Position::Sticky) || (s.is_positioned() && s.z_index.is_some())
+    s.opacity < 1.0 || s.is_moved() || matches!(s.position, Position::Fixed | Position::Sticky) || (s.is_positioned() && s.z_index.is_some())
 }
 
 impl Walk<'_> {
@@ -156,7 +156,7 @@ impl Walk<'_> {
             q.bound = p.outer.clone();
         }
         q.m = q.m.then(&Matrix::shift(x, y));
-        if !f.style.transform.is_empty() {
+        if f.style.is_moved() {
             q.m = q.m.then(&local(&f.style, f.w, f.h));
         }
         q
@@ -252,7 +252,7 @@ impl Walk<'_> {
             bound.round.push((r, inside(&round, b), p.m));
         }
         q.bound = Rc::new(bound);
-        if s.is_positioned() || !s.transform.is_empty() {
+        if s.is_positioned() || s.is_moved() {
             q.outer = q.bound.clone();
         }
         if let Some((x, y)) = f.node.and_then(|n| self.scroll.inner.get(&n)) {

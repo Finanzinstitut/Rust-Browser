@@ -213,6 +213,7 @@ fn strings(vm: &mut Vm, l: Vec<String>) -> Val {
 /// Sorgt dafür, dass Maße zum jetzigen Stand der Seite passen.
 pub fn flush(vm: &mut Vm) {
     if !vm.page.is_fresh() {
+        vm.page.motion.now = vm.web.now();
         let fonts = vm.web.fonts.clone();
         let more = vm.page.update(&fonts);
         vm.web.needs.extend(more);
@@ -386,9 +387,9 @@ fn computed(s: &Style, name: &str, area: Option<(f32, f32)>) -> String {
         "justify-content" => align(s.justify_content).into(),
         "row-gap" | "gap" => len(&s.row_gap),
         "column-gap" => len(&s.column_gap),
-        "transform" => if s.transform.is_empty() { "none".into() } else {
+        "transform" => if !s.is_moved() { "none".into() } else {
             let (w, h) = area.unwrap_or((0.0, 0.0));
-            let m = s.transform.iter().fold(crate::raster::Matrix::ID, |m, t| m.then(&match t {
+            let m = s.moves().fold(crate::raster::Matrix::ID, |m, t| m.then(&match t {
                 Move::Translate(x, y) => crate::raster::Matrix::shift(x.resolve(w), y.resolve(h)),
                 Move::Scale(x, y) => crate::raster::Matrix::scale(*x, *y),
                 Move::Rotate(a) => crate::raster::Matrix::turn(*a),
@@ -398,9 +399,30 @@ fn computed(s: &Style, name: &str, area: Option<(f32, f32)>) -> String {
             format!("matrix({})", m.0.iter().map(|n| short(*n)).collect::<Vec<_>>().join(", "))
         },
         "border-top-left-radius" | "border-radius" => len(&s.radius[0]),
-        "transition-duration" | "animation-duration" | "transition-delay" | "animation-delay" => "0s".into(),
-        "animation-name" => s.animation.as_ref().map_or("none".into(), |a| a.0.clone()),
-        "transition-property" => "all".into(),
+        n if n.starts_with("transition-") || n.starts_with("animation-") => {
+            let t = if n.starts_with('t') { &s.transition } else { &s.animation };
+            let secs = |l: &[f32]| if l.is_empty() { "0s".to_string() } else { l.iter().map(|n| format!("{}s", short(*n))).collect::<Vec<_>>().join(", ") };
+            let Some(t) = t else {
+                return match n {
+                    "transition-property" => "all",
+                    "animation-name" | "animation-fill-mode" => "none",
+                    "animation-iteration-count" => "1",
+                    "animation-direction" => "normal",
+                    "animation-play-state" => "running",
+                    n if n.ends_with("timing-function") => "ease",
+                    _ => "0s",
+                }.into();
+            };
+            match n.split_once('-').map_or("", |n| n.1) {
+                "property" | "name" => t.names.join(", "),
+                "duration" => secs(&t.dur),
+                "delay" => secs(&t.delay),
+                "iteration-count" => t.count.first().map_or("1".into(), |n| if n.is_finite() { short(*n) } else { "infinite".into() }),
+                "play-state" => if t.paused.first() == Some(&true) { "paused".into() } else { "running".into() },
+                "timing-function" => "ease".into(),
+                _ => "none".into(),
+            }
+        }
         "direction" => "ltr".into(),
         "content" => "normal".into(),
         "filter" | "clip-path" | "box-shadow" | "text-decoration" | "mask-image" | "backdrop-filter" | "perspective" | "will-change" | "contain" | "list-style-type" => "none".into(),
@@ -879,6 +901,27 @@ pub fn setup(vm: &mut Vm) {
         vm.web.asks.push(Ask::Call { id, method, args });
         Ok(Val::Num(f64::from(id)))
     });
+    // `element.animate()`: Name, Schritte wie in `@keyframes`, Zeiten wie in `animation`
+    def!("animate", |vm, a| {
+        let id = need(vm, &a[0])?;
+        let (name, frames, times) = (vm.string(&a[1])?, vm.string(&a[2])?, vm.string(&a[3])?);
+        flush(vm);
+        let sheet = crate::css::parse(&format!("@keyframes x{{{frames}}}"));
+        let mut t = crate::motion::Timing::default();
+        t.set("", &format!("x {times}"), false);
+        if let (Some(f), Some(s)) = (sheet.keyframes.get("x"), vm.page.styles.get(&id).cloned()) {
+            vm.page.motion.now = vm.web.now();
+            vm.page.motion.play(id, &name, f.clone(), t, &s);
+            vm.page.change += 1;
+        }
+        Ok(Val::Undef)
+    });
+    def!("still", |vm, a| {
+        let (id, name) = (need(vm, &a[0])?, vm.string(&a[1])?);
+        vm.page.motion.stop(id, &name);
+        vm.page.change += 1;
+        Ok(Val::Undef)
+    });
     def!("cookie", |vm, a| {
         let url = vm.web.url.to_string();
         if a.list.is_empty() {
@@ -956,7 +999,7 @@ pub fn setup(vm: &mut Vm) {
     }
     // `web.js` hat sich alles geholt; Seiten sollen es nicht sehen.
     vm.m(g).props.remove(k);
-    for name in ["wrap", "fire", "timer", "frame", "done", "ready", "mouse", "key", "called", "loaded", "scrolled", "popped", "resized", "leave", "typed", "fill", "choose", "fault"] {
+    for name in ["wrap", "fire", "timer", "frame", "done", "ready", "mouse", "key", "called", "loaded", "scrolled", "popped", "resized", "leave", "typed", "fill", "choose", "fault", "motion"] {
         let k = vm.names.key(&format!("{name}!"));
         if let Some((Slot::Val(v), _)) = vm.own(d, k) {
             vm.roots.insert(name, v);

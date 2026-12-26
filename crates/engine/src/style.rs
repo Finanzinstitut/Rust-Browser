@@ -2,7 +2,8 @@
 
 use crate::css::{self, media, split, unquote, words, Decl, Env, Key, Rule, Sheet};
 use crate::dom::{Dom, Id};
-use crate::value::{angle, number, time, Color, Len, Units};
+use crate::value::{angle, number, Color, Len, Units};
+use crate::motion::Timing;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -12,7 +13,7 @@ pub const KNOWN: &[&str] = &[
     "border-radius", "box-sizing", "overflow", "overflow-x", "overflow-y", "color", "background", "background-color", "background-image", "background-size", "font", "font-size", "font-weight",
     "font-family", "line-height", "text-align", "text-decoration", "text-transform", "letter-spacing", "white-space", "text-overflow", "vertical-align", "opacity", "visibility", "z-index",
     "transform", "box-shadow", "text-shadow", "flex", "flex-direction", "flex-wrap", "order", "align-items", "align-self", "align-content", "justify-content", "gap", "row-gap", "column-gap", "grid",
-    "grid-template-columns", "grid-template-rows", "grid-template-areas", "grid-area", "grid-column", "grid-row", "object-fit", "aspect-ratio", "-webkit-line-clamp", "outline", "transition", "animation",
+    "grid-template-columns", "grid-template-rows", "grid-template-areas", "grid-area", "grid-column", "grid-row", "object-fit", "aspect-ratio", "-webkit-line-clamp", "outline", "transition", "animation", "translate", "rotate", "scale",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,7 +275,18 @@ pub struct Style {
     pub fit: Fit,
     pub object_position: (Len, Len),
     pub ratio: Option<f32>,
-    pub animation: Option<(String, f32, f32, bool)>,
+    /// `translate`, `rotate` und `scale` als eigene Eigenschaften
+    pub translate: Vec<Move>,
+    pub rotate: Vec<Move>,
+    pub scale: Vec<Move>,
+    pub transition: Option<Rc<Timing>>,
+    pub animation: Option<Rc<Timing>>,
+}
+
+impl Default for Style {
+    fn default() -> Style {
+        Style::initial()
+    }
 }
 
 impl Style {
@@ -372,6 +384,10 @@ impl Style {
             fit: Fit::Fill,
             object_position: half(),
             ratio: None,
+            translate: Vec::new(),
+            rotate: Vec::new(),
+            scale: Vec::new(),
+            transition: None,
             animation: None,
         }
     }
@@ -414,6 +430,15 @@ impl Style {
     /// Sichtbare Randbreite: Ohne Linienart gibt es keinen Rand.
     pub fn border(&self, side: usize) -> f32 {
         if self.border_style[side] == Line::None { 0.0 } else { self.border_width[side] }
+    }
+
+    /// Alle Verschiebungen in der Reihenfolge, in der sie wirken
+    pub fn moves(&self) -> impl Iterator<Item = &Move> {
+        self.translate.iter().chain(&self.rotate).chain(&self.scale).chain(&self.transform)
+    }
+
+    pub fn is_moved(&self) -> bool {
+        self.moves().next().is_some()
     }
 
     pub fn is_positioned(&self) -> bool {
@@ -504,7 +529,11 @@ impl Style {
             "outline-width" => self.outline.0 = p.outline.0,
             "outline-style" => self.outline.1 = p.outline.1,
             "outline-color" => self.outline.2 = p.outline.2,
-            "animation" => self.animation = p.animation.clone(),
+            "translate" => self.translate = p.translate.clone(),
+            "rotate" => self.rotate = p.rotate.clone(),
+            "scale" => self.scale = p.scale.clone(),
+            n if n.starts_with("animation") => self.animation = p.animation.clone(),
+            n if n.starts_with("transition") => self.transition = p.transition.clone(),
             n if n.starts_with("margin-") => side(n).into_iter().for_each(|i| self.margin[i] = p.margin[i].clone()),
             n if n.starts_with("padding-") => side(n).into_iter().for_each(|i| self.padding[i] = p.padding[i].clone()),
             n if n.ends_with("-radius") => CORNERS.iter().position(|c| n.contains(c)).into_iter().for_each(|i| self.radius[i] = p.radius[i].clone()),
@@ -690,16 +719,6 @@ impl Style {
             "opacity" => self.opacity = number(l)?.clamp(0.0, 1.0),
             "z-index" => self.z_index = if l == "auto" { None } else { Some(number(l)? as i32) },
             "transform" => self.transform = moves(l, u)?,
-            "translate" | "scale" | "rotate" if l == "none" => {}
-            "translate" => {
-                let w = words(l);
-                self.transform.insert(0, Move::Translate(Len::parse(w.first()?, u)?, w.get(1).map_or(Some(Len::ZERO), |y| Len::parse(y, u))?));
-            }
-            "scale" => {
-                let w: Vec<f32> = words(l).iter().map(|w| number(w)).collect::<Option<_>>()?;
-                self.transform.push(Move::Scale(*w.first()?, *w.get(1).or(w.first())?));
-            }
-            "rotate" => self.transform.push(Move::Rotate(angle(l)?)),
             "transform-origin" => self.transform_origin = place(l, u)?,
             "box-shadow" => self.shadow = shadows(l, u)?,
             "flex-direction" => (self.column, self.reverse) = (l.starts_with("column"), l.ends_with("reverse")),
@@ -782,16 +801,33 @@ impl Style {
             "outline-style" => self.outline.1 = line(l)?,
             "outline-color" => self.outline.2 = Some(color(l, self.color)?),
             "outline-offset" => self.outline.3 = len()?.resolve(0.0),
-            "animation" => {
-                let first = split(v, b',').into_iter().next()?;
-                let w = words(first);
-                let mut t = w.iter().filter_map(|w| time(w));
-                let (dur, delay) = (t.next().unwrap_or(0.0), t.next().unwrap_or(0.0));
-                let skip = ["none", "ease", "linear", "ease-in", "ease-out", "ease-in-out", "infinite", "normal", "reverse", "alternate", "alternate-reverse", "both", "forwards", "backwards", "running", "paused"];
-                let n = w.iter().find(|w| time(w).is_none() && number(w).is_none() && !skip.contains(w) && !w.contains('('));
-                self.animation = n.map(|n| (unquote(n), dur, delay, w.contains(&"infinite")));
+            "translate" | "rotate" | "scale" => {
+                let w = words(l);
+                let list = if l == "none" { Vec::new() } else {
+                    let (a, b) = (*w.first()?, w.get(1).copied());
+                    vec![match name {
+                        "translate" => Move::Translate(Len::parse(a, u)?, b.map_or(Some(Len::ZERO), |b| Len::parse(b, u))?),
+                        "scale" => {
+                            let x = number(a)?;
+                            Move::Scale(x, b.map_or(Some(x), number)?)
+                        }
+                        _ => Move::Rotate(angle(w.last()?)?),
+                    }]
+                };
+                match name {
+                    "translate" => self.translate = list,
+                    "scale" => self.scale = list,
+                    _ => self.rotate = list,
+                }
             }
-            "animation-name" => self.animation = if l == "none" { None } else { Some((unquote(split(v, b',').first()?), 0.0, 0.0, false)) },
+            n if n.starts_with("animation") || n.starts_with("transition") => {
+                let moves = n.starts_with('t');
+                let slot = if moves { &mut self.transition } else { &mut self.animation };
+                let mut t = slot.as_deref().cloned().unwrap_or_default();
+                t.set(n.split_once('-').map_or("", |x| x.1), v, moves)?;
+                // Ohne Namen oder Dauer bewegt sich nichts; das spart Arbeit für jedes Element.
+                *slot = Some(Rc::new(t));
+            }
             n if n.starts_with("margin-") => self.margin[side(n)?] = len()?,
             n if n.starts_with("padding-") => self.padding[side(n)?] = len()?,
             n if n.starts_with("border-") && n.ends_with("-radius") => self.radius[CORNERS.iter().position(|c| n.contains(c))?] = Len::parse(words(l).first()?, u)?,
@@ -1060,6 +1096,10 @@ fn tracks(s: &str, u: &Units) -> Option<Vec<Track>> {
 
 /// Zerlegt Kurzschreibweisen in Einzelwerte.
 fn expand(name: &str, value: &str, out: &mut Vec<(String, String)>) {
+    // Alte Schreibweisen mit Kürzel meinen dasselbe.
+    if let Some(n) = name.strip_prefix("-webkit-").or(name.strip_prefix("-moz-")).filter(|n| ["transform", "transition", "animation", "box-shadow", "box-sizing", "flex", "justify-content", "align-"].iter().any(|p| n.starts_with(p))) {
+        return expand(n, value, out);
+    }
     let mut put = |n: &str, v: &str| out.push((n.into(), v.into()));
     let w = words(value);
     let global = w.len() == 1 && matches!(value.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer");
@@ -1383,6 +1423,26 @@ impl Styler {
         style
     }
 
+    /// Ein Schritt einer Animation: Werte über dem fertigen Stil, dazu die Namen der gesetzten Eigenschaften
+    pub fn patch(&self, base: &Style, decls: &[Decl], parent: &Style, root: f32, env: &Env) -> (Style, Vec<String>) {
+        let mut s = base.clone();
+        let mut longs = Vec::new();
+        for d in decls.iter().filter(|d| !d.name.starts_with("--") && !d.name.contains("animation")) {
+            if let Some(v) = substitute(&d.value, &s.vars, 0) {
+                expand(&d.name, v.trim(), &mut longs);
+            }
+        }
+        let u = |em: f32| Units { em, rem: root, width: env.width, height: env.height };
+        for (n, v) in longs.iter().filter(|l| l.0 == "font-size") {
+            s.set(n, v, &u(parent.font_size), parent);
+        }
+        let u = u(s.font_size);
+        for (n, v) in longs.iter().filter(|l| l.0 != "font-size") {
+            s.set(n, v, &u, parent);
+        }
+        (s, longs.into_iter().map(|l| l.0).collect())
+    }
+
     pub fn apply(&self, decls: &[&Decl], parent: &Style, root: f32, env: &Env) -> Style {
         let mut s = parent.child();
         if decls.iter().any(|d| d.name.starts_with("--")) {
@@ -1425,6 +1485,16 @@ impl Styler {
             }
         } else if own {
             (s.underline, s.strike) = (false, false);
+        }
+        // Angaben, nach denen sich nichts bewegt, kosten sonst bei jedem Element Zeit.
+        if s.transition.as_ref().is_some_and(|t| t.names.iter().all(|n| n == "none") && !t.names.is_empty() || t.dur.iter().all(|d| *d <= 0.0) && t.delay.iter().all(|d| *d <= 0.0)) {
+            s.transition = None;
+        }
+        if s.transition.as_ref().is_some_and(|t| t.names.is_empty()) {
+            s.transition = s.transition.take().map(|t| Rc::new(Timing { names: vec!["all".into()], ..(*t).clone() }));
+        }
+        if s.animation.as_ref().is_some_and(|t| t.names.iter().all(|n| n == "none")) {
+            s.animation = None;
         }
         // Wer aus dem Fluss genommen ist, steht für sich.
         if s.is_out_of_flow() || s.float != Side::None {

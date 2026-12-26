@@ -6,6 +6,7 @@ use crate::dom::{Dom, Id, ROOT};
 use crate::font::Fonts;
 use crate::image;
 use crate::layout::{Frag, Layout};
+use crate::motion::{self, Motion, Swap};
 use crate::paint::{self, Area, Cache, Cmd, Hit, Painter, Scroll};
 use crate::raster::{Pixmap, Rect};
 use crate::style::{Style, Styler};
@@ -69,13 +70,14 @@ pub struct Page {
     styler: Option<(Vec<Rc<Sheet>>, (f32, f32, bool), Rc<Styler>)>,
     areas: Option<HashMap<Id, Area>>,
     asked: HashSet<Need>,
+    pub motion: Motion,
     cache: Cache,
 }
 
 impl Page {
     pub fn new(html: &str, width: f32, height: f32) -> Page {
         let env = Env { width, height, ..Env::default() };
-        Page { dom: crate::html::parse(html), env, scale: 1.0, scroll: Scroll::default(), images: HashMap::new(), sheets: HashMap::new(), extra: Vec::new(), styles: HashMap::new(), frag: None, cmds: Vec::new(), uses_hover: false, laid: None, change: 0, parsed: HashMap::new(), styler: None, areas: None, asked: HashSet::new(), cache: Cache::default() }
+        Page { dom: crate::html::parse(html), env, scale: 1.0, scroll: Scroll::default(), images: HashMap::new(), sheets: HashMap::new(), extra: Vec::new(), styles: HashMap::new(), frag: None, cmds: Vec::new(), uses_hover: false, laid: None, change: 0, parsed: HashMap::new(), styler: None, areas: None, asked: HashSet::new(), motion: Motion::default(), cache: Cache::default() }
     }
 
     /// Alle Stylesheets in der Reihenfolge des Dokuments; Importe stehen vor dem Rest.
@@ -176,8 +178,12 @@ impl Page {
         let sizes = |u: &str| images.get(u).and_then(|i| i.as_ref()).map(|i| i.size);
         let mut b = Builder::new(&self.dom, &styler, &self.env, &sizes);
         b.shadows = shadows;
+        b.motion = std::mem::take(&mut self.motion);
+        b.old = std::mem::take(&mut self.styles);
         let root = b.build();
         self.styles = std::mem::take(&mut b.styles);
+        self.motion = std::mem::take(&mut b.motion);
+        self.motion.sweep();
         self.frag = root.map(|r| Layout { fonts, view: (self.env.width, self.env.height) }.document(&r));
         self.cache.clear();
         self.clamp();
@@ -252,6 +258,30 @@ impl Page {
     pub fn replan(&mut self) {
         self.areas = None;
         self.cmds = self.frag.as_ref().map_or_else(Vec::new, |f| paint::plan(f, &self.scroll, (self.env.width, self.env.height), self.scale));
+    }
+
+    /// Bewegt laufende Übergänge und Animationen weiter. `true`: Das Bild ist neu.
+    pub fn animate(&mut self, now: f64) -> bool {
+        if !self.motion.active() {
+            self.motion.now = now;
+            return false;
+        }
+        let Ok(list) = self.motion.go(now) else {
+            self.change += 1;
+            return true;
+        };
+        let mut all: HashMap<Id, Vec<Swap>> = HashMap::new();
+        for s in list {
+            if s.key.1 == 0 {
+                self.styles.insert(s.key.0, s.new.clone());
+            }
+            all.entry(s.key.0).or_default().push(s);
+        }
+        if let Some(f) = &mut self.frag {
+            motion::swap(f, &all, None);
+        }
+        self.replan();
+        true
     }
 
     /// Passt das Layout noch zum Dokument?

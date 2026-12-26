@@ -3,6 +3,7 @@
 use crate::css::Env;
 use crate::dom::{self, Dom, Id};
 use crate::layout::Cached;
+use crate::motion::Motion;
 use crate::style::{Content, Display, Image, Overflow, Position, Side, Style, Styler};
 use crate::value::{Color, Len};
 use std::cell::{Cell, RefCell};
@@ -84,11 +85,14 @@ pub struct Builder<'a> {
     /// Regeln je Schattenbaum und der, in dem wir gerade sind
     pub shadows: HashMap<Id, Rc<Styler>>,
     scope: Option<Id>,
+    pub motion: Motion,
+    /// Werte vom letzten Mal, für Übergänge
+    pub old: HashMap<Id, Rc<Style>>,
 }
 
 impl<'a> Builder<'a> {
     pub fn new(dom: &'a Dom, styler: &'a Styler, env: &'a Env, sizes: &'a dyn Fn(&str) -> Option<(f32, f32)>) -> Builder<'a> {
-        Builder { dom, styler, env, sizes, styles: HashMap::new(), root: 16.0, shadows: HashMap::new(), scope: None }
+        Builder { dom, styler, env, sizes, styles: HashMap::new(), root: 16.0, shadows: HashMap::new(), scope: None, motion: Motion::default(), old: HashMap::new() }
     }
 
     pub fn build(&mut self) -> Option<Rc<Node>> {
@@ -99,7 +103,9 @@ impl<'a> Builder<'a> {
     }
 
     fn element(&mut self, id: Id, parent: &Style, counter: &mut i32) -> Vec<Rc<Node>> {
-        let mut style = self.scope.and_then(|s| self.shadows.get(&s)).map_or(self.styler, |s| &**s).style(self.dom, id, None, parent, self.root, self.env);
+        let own = self.scope.and_then(|s| self.shadows.get(&s)).cloned();
+        let styler = own.as_deref().unwrap_or(self.styler);
+        let mut style = styler.style(self.dom, id, None, parent, self.root, self.env);
         let tag = self.dom.tag(id);
         if style.display == Display::None {
             self.styles.insert(id, Rc::new(style));
@@ -109,7 +115,7 @@ impl<'a> Builder<'a> {
             return if tag == "br" { vec![Rc::new(Node::new(Some(id), Rc::new(style), Kind::Break, Vec::new()))] } else { Vec::new() };
         }
         if let Some((kind, children)) = self.special(id, &mut style) {
-            let style = Rc::new(style);
+            let style = self.motion.turn((id, 0), style, self.old.get(&id), styler, parent, self.root, self.env);
             self.styles.insert(id, style.clone());
             let mut n = Node::new(Some(id), style, kind, children);
             n.span = self.span(id);
@@ -119,7 +125,7 @@ impl<'a> Builder<'a> {
             *counter = self.dom.attr(id, "value").and_then(|v| v.parse().ok()).unwrap_or(*counter + 1);
             marker(&style.list_style, *counter)
         });
-        let style = Rc::new(style);
+        let style = self.motion.turn((id, 0), style, self.old.get(&id), styler, parent, self.root, self.env);
         self.styles.insert(id, style.clone());
         let mut children = Vec::new();
         children.extend(self.pseudo(id, "before", &style));
@@ -166,24 +172,27 @@ impl<'a> Builder<'a> {
     }
 
     fn pseudo(&mut self, id: Id, name: &str, parent: &Style) -> Option<Rc<Node>> {
-        let s = self.scope.and_then(|s| self.shadows.get(&s)).map_or(self.styler, |s| &**s).style(self.dom, id, Some(name), parent, self.root, self.env);
-        if s.display == Display::None {
+        let own = self.scope.and_then(|s| self.shadows.get(&s)).cloned();
+        let styler = own.as_deref().unwrap_or(self.styler);
+        let s = styler.style(self.dom, id, Some(name), parent, self.root, self.env);
+        if s.display == Display::None || matches!(s.content, Content::Normal | Content::None) {
             return None;
         }
+        let s = self.motion.turn((id, if name == "before" { 1 } else { 2 }), s, None, styler, parent, self.root, self.env);
         let kind = match &s.content {
             Content::Normal | Content::None => return None,
             Content::Text(t) => {
                 let inner = Style { display: Display::Inline, ..s.child() };
                 let t = Node::new(Some(id), Rc::new(inner), Kind::Text(t.as_str().into()), Vec::new());
                 let list = if t.kind == Kind::Text("".into()) { Vec::new() } else { vec![Rc::new(t)] };
-                return Some(Rc::new(Node::new(Some(id), Rc::new(s), Kind::Box, list)));
+                return Some(Rc::new(Node::new(Some(id), s, Kind::Box, list)));
             }
             Content::Url(u) => {
                 let size = (self.sizes)(u);
                 Kind::Replaced { size: (size.map(|s| s.0), size.map(|s| s.1)), ratio: size.map(|s| s.0 / s.1.max(1.0)), what: What::Image(u.clone()) }
             }
         };
-        Some(Rc::new(Node::new(Some(id), Rc::new(s), kind, Vec::new())))
+        Some(Rc::new(Node::new(Some(id), s, kind, Vec::new())))
     }
 
     /// Bilder, Formularfelder und alles andere, das nicht einfach seinen Inhalt zeigt.
