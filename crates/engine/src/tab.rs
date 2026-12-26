@@ -33,6 +33,8 @@ struct Script {
     module: bool,
     /// Adresse des Moduls oder leer
     url: String,
+    /// Skripte weiter oben im Dokument, die vorher dran sind
+    behind: Vec<Id>,
 }
 
 #[derive(Default)]
@@ -290,7 +292,7 @@ impl Tab {
         let now = dom.attr(n, "async").is_some();
         let defer = dom.attr(n, "defer").is_some();
         let text = dom.text(n);
-        let mut s = Script { node: n, text: None, module, url: String::new() };
+        let mut s = Script { node: n, text: None, module, url: String::new(), behind: Vec::new() };
         if module {
             match &src {
                 Some(u) => s.url = self.base().resolve(u).map_or_else(|| u.clone(), |u| u.to_string()),
@@ -307,6 +309,9 @@ impl Tab {
         let url = s.url.clone();
         // Vom Skript eingefügte Dateien laufen, sobald sie da sind; die der Seite der Reihe nach.
         if now || (!parsed && src.is_some()) {
+            if parsed {
+                s.behind = self.load.first.iter().map(|s| s.node).collect();
+            }
             self.load.any.push(s);
         } else if module || (defer && src.is_some()) {
             self.load.defer.push_back(s);
@@ -469,7 +474,7 @@ impl Tab {
     /// Lässt laufen, was laufen kann, und meldet der Seite ihren Stand.
     fn advance(&mut self) {
         loop {
-            while let Some(i) = self.load.any.iter().position(|s| self.done(s)) {
+            while let Some(i) = self.load.any.iter().position(|s| self.done(s) && !self.load.first.iter().any(|f| s.behind.contains(&f.node))) {
                 let s = self.load.any.remove(i);
                 self.exec(s);
             }
@@ -1308,6 +1313,21 @@ mod tests {
         t.tick(true);
         t.tick(true);
         assert_eq!(js(&mut t, "getComputedStyle(a).opacity+l.at(-1)"), "0fertig");
+        });
+    }
+
+    /// Auch was laufen darf, sobald es da ist, kommt nicht vor den Skripten darüber dran.
+    #[test]
+    fn async_scripts_wait_for_those_above() {
+        on_stack(|| {
+            let mut t = Tab::new(Url::parse("https://a.test/p/x.html").unwrap(), "<script src=a.js></script><script>l.push(2)</script><script async src=c.js onload='l.push(4)'></script>", "", (400.0, 300.0), 1.0, false, Rc::new(Fonts::default()), Box::new(NoHost));
+            let mut asks: Vec<Request> = t.asks().into_iter().filter_map(|a| if let Ask::Fetch(r) = a { Some(r) } else { None }).collect();
+            asks.sort_by_key(|r| r.url.ends_with("a.js"));
+            for r in asks {
+                let body = if r.url.ends_with("a.js") { "var l=[1]" } else { "l.push(3)" };
+                t.feed(r.id, Response { status: 200, url: r.url, headers: Vec::new(), body: body.into(), error: None });
+            }
+            assert_eq!(js(&mut t, "l.join()"), "1,2,3,4");
         });
     }
 

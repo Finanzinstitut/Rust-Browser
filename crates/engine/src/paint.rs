@@ -324,7 +324,7 @@ impl Walk<'_> {
             self.own(c, &r);
             self.flow(c, &r);
         }
-        if f.style.overflow_y == Overflow::Scroll && f.node.is_some() && matches!(f.what, Out::Box) {
+        if f.style.overflow_y == Overflow::Scroll && !f.style.no_bar && f.node.is_some() && matches!(f.what, Out::Box) {
             let h = f.h - f.border[0] - f.border[2];
             let reach = f.reach.1 - f.border[0];
             if reach > h + 1.0 && h > 20.0 {

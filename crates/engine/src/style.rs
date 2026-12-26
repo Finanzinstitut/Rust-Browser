@@ -12,7 +12,7 @@ use std::rc::Rc;
 /// Eigenschaften, die Oxide auswertet (auch für `@supports`).
 pub const KNOWN: &[&str] = &[
     "display", "position", "top", "right", "bottom", "left", "inset", "float", "clear", "width", "height", "min-width", "min-height", "max-width", "max-height", "margin", "padding", "border",
-    "color-scheme", "clip-path", "clip", "border-radius", "box-sizing", "overflow", "overflow-x", "overflow-y", "color", "background", "background-color", "background-image", "background-size", "font", "font-size", "font-weight",
+    "color-scheme", "scrollbar-width", "clip-path", "clip", "border-radius", "box-sizing", "overflow", "overflow-x", "overflow-y", "color", "background", "background-color", "background-image", "background-size", "font", "font-size", "font-weight",
     "font-family", "line-height", "text-align", "text-decoration", "text-transform", "letter-spacing", "white-space", "text-overflow", "vertical-align", "opacity", "visibility", "z-index",
     "transform", "box-shadow", "text-shadow", "flex", "flex-direction", "flex-wrap", "order", "align-items", "align-self", "align-content", "justify-content", "gap", "row-gap", "column-gap", "grid",
     "grid-template-columns", "grid-template-rows", "grid-template-areas", "grid-area", "grid-column", "grid-row", "object-fit", "aspect-ratio", "-webkit-line-clamp", "outline", "transition", "animation", "translate", "rotate", "scale", "mask", "mask-image", "mask-size", "mask-position", "mask-repeat", "pointer-events", "cursor", "object-position", "word-break", "overflow-wrap", "font-style", "list-style", "content", "flex-grow", "flex-shrink", "flex-basis", "justify-items", "justify-self", "place-items", "place-content", "background-position", "background-repeat", "background-clip", "transform-origin", "margin-top", "margin-bottom", "margin-left", "margin-right", "padding-top", "padding-bottom", "padding-left", "padding-right", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block",
@@ -276,6 +276,8 @@ pub struct Style {
     /// Ausgeschnittene Form (`clip-path`, `clip`)
     pub cut: Option<Rc<Cut>>,
     pub bg_text: bool,
+    /// Kein sichtbarer Rollbalken
+    pub no_bar: bool,
     pub underline: bool,
     pub strike: bool,
     pub decoration_color: Option<Color>,
@@ -392,6 +394,7 @@ impl Style {
             bg_repeat: Vec::new(),
             mask: None,
             bg_text: false,
+            no_bar: false,
             underline: false,
             strike: false,
             decoration_color: None,
@@ -562,6 +565,7 @@ impl Style {
             "background-position" => self.bg_position = p.bg_position.clone(),
             "background-repeat" => self.bg_repeat = p.bg_repeat.clone(),
             "background-clip" => self.bg_text = p.bg_text,
+            "scrollbar-width" => self.no_bar = p.no_bar,
             "mask-image" | "mask-size" | "mask-position" | "mask-repeat" => self.masked().copy(&name.replace("mask", "background"), &p.mask.as_deref().cloned().unwrap_or_else(Style::initial)),
             "text-decoration-line" => (self.underline, self.strike) = (p.underline, p.strike),
             "text-decoration-color" => self.decoration_color = p.decoration_color,
@@ -774,6 +778,7 @@ impl Style {
                 return m.set(&name.replace("mask", "background"), v, u, parent);
             }
             "background-clip" | "-webkit-background-clip" => self.bg_text = l == "text",
+            "scrollbar-width" => self.no_bar = l == "none",
             "-webkit-text-fill-color" => self.color = color(l, self.color)?,
             "text-decoration-line" => (self.underline, self.strike) = (l.contains("underline"), l.contains("line-through")),
             "text-decoration-color" => self.decoration_color = Some(color(l, self.color)?),

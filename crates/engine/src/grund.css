@@ -58,6 +58,8 @@ input:disabled, button:disabled, select:disabled, textarea:disabled { color: #8a
 fieldset { border: 2px groove #c0c0c0; padding: .35em .75em .625em; margin: 0 2px }
 legend { padding: 0 2px }
 progress, meter { display: inline-block; width: 160px; height: 16px; background: #e6e6e6; border-radius: 8px; overflow: hidden }
+[popover]:not(:popover-open):not(dialog[open]) { display: none }
+[popover] { position: fixed; inset: 0; margin: auto; width: fit-content; height: fit-content; border: 2px solid; padding: .25em; overflow: auto; background: #fff; color: #000 }
 dialog { display: block; position: absolute; left: 0; right: 0; margin: auto; width: fit-content; border: 2px solid; padding: 1em; background: #fff; color: #000 }
 summary { cursor: pointer }
 summary::before { content: "▸ " }

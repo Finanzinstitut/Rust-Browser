@@ -191,7 +191,18 @@ fn rules(s: &str, media: &[String], parent: Option<&str>, sheet: &mut Sheet, dep
             let decls = std::rc::Rc::new(decls);
             // Eigene Werte stehen vor den verschachtelten Regeln; bei gleichem Gewicht gewinnen letztere.
             let list = split(selector, b',');
-            sheet.rules.extend(list.iter().filter_map(|s| Selector::parse(s)).map(|selector| Rule { selector, decls: decls.clone(), media: media.to_vec() }));
+            sheet.rules.extend(list.iter().filter_map(|s| Selector::parse(s)).map(|mut selector| {
+                // Der Rollbalken ist kein eigener Kasten; wer ihn so ausblendet, meint `scrollbar-width: none`.
+                let gone = |d: &Decl| matches!((d.name.as_str(), d.value.as_str()), ("display", "none") | ("width" | "height", "0" | "0px"));
+                let hide = selector.pseudo.as_deref() == Some("-webkit-scrollbar") && decls.iter().any(gone);
+                let decls = if hide {
+                    selector.pseudo = None;
+                    std::rc::Rc::new(vec![Decl { name: "scrollbar-width".into(), value: "none".into(), important: false }])
+                } else {
+                    decls.clone()
+                };
+                Rule { selector, decls, media: media.to_vec() }
+            }));
         }
     }
 }

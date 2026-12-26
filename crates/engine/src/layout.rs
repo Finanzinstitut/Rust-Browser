@@ -879,8 +879,14 @@ impl Layout<'_> {
                 Item::Atom(n) | Item::Float(n) => {
                     let w = self.outer_widths(n);
                     line += w.1;
-                    min = min.max(w.0);
-                    (word, tail) = (0.0, 0.0);
+                    if n.style.wrap || matches!(it, Item::Float(_)) {
+                        min = min.max(w.0);
+                        word = 0.0;
+                    } else {
+                        word += w.0;
+                        min = min.max(word);
+                    }
+                    tail = 0.0;
                 }
                 Item::Out(_) => {}
             }
@@ -1722,21 +1728,33 @@ fn relative(f: &mut Frag, cw: f32, ch: Option<f32>) {
     }
 }
 
-/// Bestimmt von innen nach außen, wie weit der Inhalt reicht.
-fn measure(f: &mut Frag) -> (f32, f32) {
-    let mut r = (0.0f32, 0.0f32);
+/// Bestimmt von innen nach außen, wie weit der Inhalt reicht. Der zweite Wert gilt für frei gesetzte Kästen, die erst weiter außen verankert sind.
+fn measure(f: &mut Frag) -> ((f32, f32), (f32, f32)) {
+    let (mut r, mut free) = ((0.0f32, 0.0f32), (0.0f32, 0.0f32));
+    let clip = |o: Overflow| o != Overflow::Visible;
     for c in &mut f.children {
-        let own = measure(c);
+        let (own, out) = measure(c);
         if c.style.position == Position::Fixed {
             continue;
         }
-        let clip = |o: Overflow| o != Overflow::Visible;
         let w = if clip(c.style.overflow_x) { c.w } else { own.0.max(c.w) };
         let h = if clip(c.style.overflow_y) { c.h } else { own.1.max(c.h) };
-        r = (r.0.max(c.x + w), r.1.max(c.y + h));
+        let far = (c.x + w, c.y + h);
+        if out != (0.0, 0.0) {
+            free = (free.0.max(c.x + out.0), free.1.max(c.y + out.1));
+        }
+        if c.style.position == Position::Absolute {
+            free = (free.0.max(far.0), free.1.max(far.1));
+        } else {
+            r = (r.0.max(far.0), r.1.max(far.1));
+        }
+    }
+    if f.node.is_none() || f.style.is_positioned() || f.style.is_moved() {
+        r = (r.0.max(free.0), r.1.max(free.1));
+        free = (0.0, 0.0);
     }
     f.reach = (r.0 + f.padding[1], r.1 + f.padding[2]);
-    r
+    (r, free)
 }
 
 struct Lines<'a, 'n> {
@@ -2242,6 +2260,8 @@ mod tests {
     fn tables_and_lines() {
         check("<table cellspacing=0 cellpadding=0 width=400><tr><td id=a width=100>x<td id=b>y<tr><td id=c colspan=2 height=50>z</table>", &[("a", "0 0 100 20"), ("b", "100 0 300 20"), ("c", "0 20 400 50")]);
         check("<table style='border-spacing:0'><tr><td id=a rowspan=2 style='padding:0;height:60px;width:30px'><td id=b style='padding:0;height:10px;width:20px'><tr><td id=c style='padding:0'></table>", &[("a", "0 0 30 60"), ("b", "30 0 20 10"), ("c", "30 10 20 50")]);
+        // Ohne Umbruch zählen Bild und Text zusammen.
+        check("<div style='display:flex;width:10px'><div id=a style='white-space:nowrap'><img src=b.png style='width:50px;height:10px'><i style='display:inline-block;width:30px'></i></div></div>", &[("a", "0 0 80 20")]);
         // Zellen ohne Tabelle stehen trotzdem nebeneinander.
         check("<div><p>x</p> <div id=a style='display:table-cell;width:50px;height:30px'></div> <div id=b style='display:table-cell;width:20px'></div> <div id=c>y</div></div>", &[("a", "0 40 50 30"), ("b", "50 40 20 30"), ("c", "0 70 800 20")]);
         // Zeilen sind 20 hoch, ein eingebetteter Kasten steht auf der Grundlinie.
