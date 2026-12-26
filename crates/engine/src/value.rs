@@ -243,6 +243,7 @@ pub fn time(s: &str) -> Option<f32> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Hash)]
 pub struct Color(pub u8, pub u8, pub u8, pub u8);
 
 impl Color {

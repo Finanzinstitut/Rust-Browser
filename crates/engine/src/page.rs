@@ -1,0 +1,211 @@
+//! Eine Seite: Dokument, Regeln, Bilder, Layout und Bild in einem.
+
+use crate::boxes::{background_urls, Builder};
+use crate::css::{self, Env, Sheet};
+use crate::dom::{Dom, Id, ROOT};
+use crate::font::Fonts;
+use crate::image;
+use crate::layout::{Frag, Layout};
+use crate::paint::{self, Cache, Cmd, Hit, Painter, Scroll};
+use crate::raster::{Pixmap, Rect};
+use crate::style::{Style, Styler};
+use crate::svg;
+use crate::value::Color;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// Ein geladenes Bild; bei SVG bleibt die Vorlage für jede Größe scharf.
+#[derive(Clone)]
+pub struct Picture {
+    pub pixels: Rc<Pixmap>,
+    pub size: (f32, f32),
+}
+
+impl Picture {
+    pub fn read(data: &[u8]) -> Option<Picture> {
+        if let Some(p) = image::decode(data) {
+            let size = (p.width as f32, p.height as f32);
+            return Some(Picture { pixels: Rc::new(p), size });
+        }
+        let text = std::str::from_utf8(data).ok()?;
+        if !text.contains("<svg") {
+            return None;
+        }
+        let dom = crate::html::fragment(text);
+        let (w, h) = svg::size(&dom)?;
+        // Kleine Zeichen doppelt so groß, damit sie auch vergrößert klar bleiben
+        let k = (512.0 / w.max(h)).clamp(1.0, 4.0);
+        let p = svg::render(&dom, dom.find("svg")?, (w * k).ceil().min(4096.0) as usize, (h * k).ceil().min(4096.0) as usize, Color::BLACK);
+        Some(Picture { pixels: Rc::new(p), size: (w, h) })
+    }
+}
+
+/// Was die Seite noch laden möchte; Adressen so, wie sie in der Seite stehen.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Need {
+    Sheet(String),
+    Image(String),
+    Font { url: String, family: String, weight: u16, italic: bool },
+}
+
+pub struct Page {
+    pub dom: Dom,
+    pub env: Env,
+    pub scale: f32,
+    pub scroll: Scroll,
+    pub images: HashMap<String, Option<Picture>>,
+    /// Verlinkte Stylesheets nach Adresse
+    pub sheets: HashMap<String, Option<Rc<Sheet>>>,
+    pub extra: Vec<Rc<Sheet>>,
+    pub styles: HashMap<Id, Rc<Style>>,
+    pub frag: Option<Frag>,
+    pub cmds: Vec<Cmd>,
+    pub uses_hover: bool,
+    asked: HashSet<Need>,
+    cache: Cache,
+}
+
+impl Page {
+    pub fn new(html: &str, width: f32, height: f32) -> Page {
+        let env = Env { width, height, ..Env::default() };
+        Page { dom: crate::html::parse(html), env, scale: 1.0, scroll: Scroll::default(), images: HashMap::new(), sheets: HashMap::new(), extra: Vec::new(), styles: HashMap::new(), frag: None, cmds: Vec::new(), uses_hover: false, asked: HashSet::new(), cache: Cache::default() }
+    }
+
+    /// Alle Stylesheets in der Reihenfolge des Dokuments; Importe stehen vor dem Rest.
+    fn collect_sheets(&self) -> Vec<Rc<Sheet>> {
+        let mut out = Vec::new();
+        fn add(p: &Page, s: &Rc<Sheet>, out: &mut Vec<Rc<Sheet>>, depth: usize) {
+            for i in &s.imports {
+                if let (Some(Some(s)), true) = (p.sheets.get(i), depth < 5) {
+                    add(p, s, out, depth + 1);
+                }
+            }
+            out.push(s.clone());
+        }
+        for n in self.dom.descendants(ROOT) {
+            match self.dom.tag(n) {
+                "style" if self.dom.attr(n, "media").is_none_or(|m| css::media(&m.to_ascii_lowercase(), &self.env)) => add(self, &Rc::new(css::parse(&self.dom.text(n))), &mut out, 0),
+                "link" => {
+                    if let Some(Some(s)) = self.link(n).and_then(|h| self.sheets.get(h)) {
+                        add(self, s, &mut out, 0);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.extend(self.extra.iter().cloned());
+        out
+    }
+
+    fn link(&self, n: Id) -> Option<&str> {
+        let rel = self.dom.attr(n, "rel")?.to_ascii_lowercase();
+        let on = rel.split_ascii_whitespace().any(|r| r == "stylesheet") && !rel.contains("alternate") && self.dom.attr(n, "disabled").is_none();
+        let fits = self.dom.attr(n, "media").is_none_or(|m| css::media(&m.to_ascii_lowercase(), &self.env));
+        self.dom.attr(n, "href").filter(|_| on && fits)
+    }
+
+    /// Rechnet Regeln und Layout neu und meldet, was noch fehlt.
+    pub fn update(&mut self, fonts: &Fonts) -> Vec<Need> {
+        let sheets = self.collect_sheets();
+        let plain: Vec<Sheet> = sheets.iter().map(|s| (**s).clone()).collect();
+        let styler = Styler::new(&plain, &self.env);
+        self.uses_hover = styler.hover;
+        let images = &self.images;
+        let sizes = |u: &str| images.get(u).and_then(|i| i.as_ref()).map(|i| i.size);
+        let mut b = Builder::new(&self.dom, &styler, &self.env, &sizes);
+        let root = b.build();
+        self.styles = std::mem::take(&mut b.styles);
+        self.frag = root.map(|r| Layout { fonts, view: (self.env.width, self.env.height) }.document(&r));
+        self.cache.clear();
+        self.clamp();
+        self.replan();
+        // Noch nie angefragte Dateien
+        let mut need = Vec::new();
+        for n in self.dom.descendants(ROOT) {
+            if let ("link", Some(h)) = (self.dom.tag(n), self.link(n)) {
+                need.push(Need::Sheet(h.into()));
+            }
+            let src = match self.dom.tag(n) {
+                "img" => self.dom.attr(n, "src"),
+                "input" if self.dom.attr(n, "type") == Some("image") => self.dom.attr(n, "src"),
+                "video" => self.dom.attr(n, "poster"),
+                _ => None,
+            };
+            need.extend(src.filter(|s| !s.is_empty()).map(|s| Need::Image(s.into())));
+        }
+        for s in &sheets {
+            need.extend(s.imports.iter().map(|i| Need::Sheet(i.clone())));
+        }
+        need.extend(background_urls(&self.styles).into_iter().map(Need::Image));
+        need.extend(self.web_fonts(&sheets));
+        need.retain(|n| self.asked.insert(n.clone()));
+        need
+    }
+
+    /// Nur Schriften, die auf der Seite auch vorkommen.
+    fn web_fonts(&self, sheets: &[Rc<Sheet>]) -> Vec<Need> {
+        let used: HashSet<&str> = self.styles.values().flat_map(|s| s.font_family.iter().map(String::as_str)).collect();
+        let mut out = Vec::new();
+        for f in sheets.iter().flat_map(|s| &s.fonts) {
+            let get = |n: &str| f.iter().find(|d| d.name == n).map(|d| d.value.as_str());
+            let family = css::unquote(get("font-family").unwrap_or("")).to_lowercase();
+            if !used.contains(family.as_str()) {
+                continue;
+            }
+            // Teilschriften ohne lateinische Zeichen auslassen
+            if get("unicode-range").is_some_and(|r| !r.to_ascii_lowercase().replace(' ', "").split(',').any(|r| r.starts_with("u+0") || r.starts_with("u+2?") || r.starts_with("u+4"))) {
+                continue;
+            }
+            let src = css::split(get("src").unwrap_or(""), b',');
+            // Oxide liest TrueType und WOFF, aber kein WOFF2.
+            let best = src.iter().find(|s| {
+                let l = s.to_ascii_lowercase();
+                l.starts_with("url(") && !l.contains("woff2") && !l.contains(".eot") && !l.contains(".svg") && !l.contains("opentype") && !l.contains(".otf")
+            });
+            let Some(url) = best.and_then(|s| css::words(s).first().and_then(|u| crate::style::url(u))) else { continue };
+            let weight = get("font-weight").map_or(400, |w| match w {
+                "bold" => 700,
+                w => w.split_whitespace().next().and_then(|w| w.parse().ok()).unwrap_or(400),
+            });
+            out.push(Need::Font { url, family, weight, italic: get("font-style").is_some_and(|s| s.contains("italic")) });
+        }
+        out
+    }
+
+    pub fn page_height(&self) -> f32 {
+        self.frag.as_ref().map_or(0.0, |f| f.reach.1.max(f.h))
+    }
+
+    pub fn clamp(&mut self) {
+        let (w, h) = self.frag.as_ref().map_or((0.0, 0.0), |f| (f.reach.0.max(f.w), f.reach.1.max(f.h)));
+        self.scroll.page = (self.scroll.page.0.clamp(0.0, (w - self.env.width).max(0.0)), self.scroll.page.1.clamp(0.0, (h - self.env.height).max(0.0)));
+    }
+
+    /// Nach dem Scrollen reicht eine neue Zeichenliste.
+    pub fn replan(&mut self) {
+        self.cmds = self.frag.as_ref().map_or_else(Vec::new, |f| paint::plan(f, &self.scroll, (self.env.width, self.env.height), self.scale));
+    }
+
+    pub fn paint(&self, fonts: &Fonts, out: &mut Pixmap) {
+        out.data.fill([255; 4]);
+        let image = |u: &str| self.images.get(u).and_then(|i| i.as_ref()).map(|i| i.pixels.clone());
+        Painter { fonts, dom: &self.dom, image: &image, cache: &self.cache }.paint(&self.cmds, out);
+    }
+
+    pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        paint::hit(&self.cmds, x, y)
+    }
+
+    pub fn bounds(&self, id: Id) -> Option<Rect> {
+        paint::bounds(&self.cmds, id).or_else(|| self.dom.descendants(id).filter_map(|d| paint::bounds(&self.cmds, d)).reduce(|a, b| a.join(&b)))
+    }
+
+    pub fn title(&self) -> String {
+        self.dom.find("title").map(|t| self.dom.text(t).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
+    }
+
+    /// Der nächste Link über einem Knoten.
+    pub fn link_at(&self, id: Id) -> Option<&str> {
+        std::iter::once(id).chain(self.dom.ancestors(id)).find(|n| self.dom.tag(*n) == "a").and_then(|n| self.dom.attr(n, "href"))
+    }
+}
