@@ -5,7 +5,7 @@ use crate::dom::{Dom, Id};
 use crate::font::{outline, Fonts, Glyph};
 use crate::layout::{Frag, Out};
 use crate::raster::{premultiply, Clip, Mask, Matrix, Path, Pixmap, Rect, Round};
-use crate::style::{BgSize, Display, Fit, Image, Line, Move, Overflow, Position, Shadow, Style};
+use crate::style::{BgSize, Cut, Display, Fit, Image, Line, Move, Overflow, Position, Shadow, Style};
 use crate::svg;
 use crate::value::{Color, Len};
 use std::cell::RefCell;
@@ -23,6 +23,8 @@ pub struct Scroll {
 struct Bound {
     rect: Rect,
     round: Vec<(Rect, Round, Matrix)>,
+    /// Freie Formen; `true`: nach der Gerade-ungerade-Regel
+    shape: Vec<(Rc<Path>, bool, Matrix)>,
 }
 
 #[derive(Clone)]
@@ -77,7 +79,7 @@ struct Place {
 
 pub fn plan(page: &Frag, scroll: &Scroll, view: (f32, f32), scale: f32) -> Vec<Cmd> {
     let area = Rect::new(0.0, 0.0, view.0 * scale, view.1 * scale);
-    let bound = Rc::new(Bound { rect: area, round: Vec::new() });
+    let bound = Rc::new(Bound { rect: area, round: Vec::new(), shape: Vec::new() });
     let mut w = Walk { out: Vec::new(), scroll, view: area, done: None };
     let m = Matrix::scale(scale, scale);
     // Der Hintergrund von `html` oder `body` füllt die ganze Seite.
@@ -125,7 +127,52 @@ fn inside(round: &Round, b: &[f32; 4]) -> Round {
 
 /// Eigene Ebene: Alles darin bleibt beim Stapeln zusammen.
 fn is_context(s: &Style) -> bool {
-    s.opacity < 1.0 || s.is_masked() || s.is_moved() || matches!(s.position, Position::Fixed | Position::Sticky) || (s.is_positioned() && s.z_index.is_some())
+    s.opacity < 1.0 || s.cut.is_some() || s.is_masked() || s.is_moved() || matches!(s.position, Position::Fixed | Position::Sticky) || (s.is_positioned() && s.z_index.is_some())
+}
+
+/// Schneidet ein Element samt Inhalt nach `clip-path` und `clip` aus.
+fn clipped(f: &Frag, q: &mut Place) {
+    let (w, h) = (f.w, f.h);
+    let mut bound = (*q.bound).clone();
+    if let (Some(c), true) = (&f.style.clip, f.style.is_out_of_flow()) {
+        let r = Rect { x0: c[3].unwrap_or(-1e5), y0: c[0].unwrap_or(-1e5), x1: c[1].unwrap_or(1e5), y1: c[2].unwrap_or(1e5) };
+        bound.rect = bound.rect.cut(&q.m.rect(&r));
+    }
+    let free = |bound: &mut Bound, p: Path, odd: bool| {
+        let b = if p.lines.is_empty() { Rect::default() } else { p.bounds() };
+        bound.rect = bound.rect.cut(&q.m.rect(&b));
+        bound.shape.push((Rc::new(p), odd, q.m));
+    };
+    match f.style.cut.as_deref() {
+        Some(Cut::Inset(d, k)) => {
+            let r = Rect { x0: d[3].resolve(w), y0: d[0].resolve(h), x1: w - d[1].resolve(w), y1: h - d[2].resolve(h) };
+            let round = Round { x: std::array::from_fn(|i| k[i].resolve(w).max(0.0)), y: std::array::from_fn(|i| k[i].resolve(h).max(0.0)) };
+            bound.rect = bound.rect.cut(&q.m.rect(&r));
+            if !r.is_empty() && (!round.is_none() || q.m.0[1] != 0.0 || q.m.0[2] != 0.0) {
+                bound.round.push((r, round, q.m));
+            }
+        }
+        Some(Cut::Ellipse(circle, r, at)) => {
+            let (x, y) = (at.0.resolve(w), at.1.resolve(h));
+            let (near_x, near_y) = (x.min(w - x).max(0.0), y.min(h - y).max(0.0));
+            let (rx, ry) = match r {
+                Some((a, _)) if *circle => { let r = a.resolve((w * w + h * h).sqrt() / std::f32::consts::SQRT_2); (r, r) }
+                Some((a, b)) => (a.resolve(w), b.resolve(h)),
+                None if *circle => (near_x.min(near_y), near_x.min(near_y)),
+                None => (near_x, near_y),
+            };
+            let r = Rect { x0: x - rx, y0: y - ry, x1: x + rx, y1: y + ry };
+            bound.rect = bound.rect.cut(&q.m.rect(&r));
+            if !r.is_empty() {
+                bound.round.push((r, Round { x: [rx; 4], y: [ry; 4] }, q.m));
+            }
+        }
+        Some(Cut::Polygon(odd, l)) => free(&mut bound, Path::of(vec![l.iter().map(|p| (p.0.resolve(w), p.1.resolve(h))).collect()]), *odd),
+        Some(Cut::Path(d)) => free(&mut bound, svg::path_for(d, q.m.zoom()), false),
+        None => {}
+    }
+    q.bound = Rc::new(bound);
+    q.outer = q.bound.clone();
 }
 
 impl Walk<'_> {
@@ -152,13 +199,16 @@ impl Walk<'_> {
         }
         if f.style.position == Position::Fixed {
             q.m = p.m.then(&Matrix::shift(self.scroll.page.0, self.scroll.page.1));
-            q.bound = Rc::new(Bound { rect: self.view, round: Vec::new() });
+            q.bound = Rc::new(Bound { rect: self.view, round: Vec::new(), shape: Vec::new() });
         } else if f.style.position == Position::Absolute {
             q.bound = p.outer.clone();
         }
         q.m = q.m.then(&Matrix::shift(x, y));
         if f.style.is_moved() {
             q.m = q.m.then(&local(&f.style, f.w, f.h));
+        }
+        if f.style.cut.is_some() || f.style.clip.is_some() && f.style.is_out_of_flow() {
+            clipped(f, &mut q);
         }
         q
     }
@@ -345,7 +395,7 @@ pub fn areas(page: &Frag, scroll: &Scroll, view: (f32, f32)) -> HashMap<Id, Area
         }
     }
     let area = Rect::new(0.0, 0.0, view.0, view.1);
-    let bound = Rc::new(Bound { rect: area, round: Vec::new() });
+    let bound = Rc::new(Bound { rect: area, round: Vec::new(), shape: Vec::new() });
     let w = Walk { out: Vec::new(), scroll, view: area, done: None };
     let p = Place { m: Matrix::shift(-scroll.page.0, -scroll.page.1), bound: bound.clone(), outer: bound, back: None, port: (0.0, view.1), end: f32::MAX };
     let mut out = HashMap::new();
@@ -510,7 +560,12 @@ fn fade(c: Color, o: f32) -> Color {
 
 impl Cmd {
     /// Der Bereich, den dieser Schritt höchstens berührt
-    fn extent(&self) -> Rect {
+    /// Kurz für die Fehlersuche
+    pub fn about(&self) -> String {
+        format!("{:?} z={:?} Deckkraft {} Bilder {} {:?}", self.style.background, self.style.z_index, self.style.opacity, self.style.images.len(), self.extent())
+    }
+
+    pub fn extent(&self) -> Rect {
         let s = &self.style;
         let k = self.m.zoom();
         let r = match &self.draw {
@@ -565,6 +620,8 @@ impl Cmd {
         let (a, b) = (self.bound.rect, o.bound.rect.shift(d.0, d.1));
         let edge = |x: f32, y: f32, end: f32, low: bool| (x - y).abs() < 0.01 || if low { x <= end && y <= end + d.0.abs().max(d.1.abs()) } else { x >= end && y >= end - d.0.abs().max(d.1.abs()) };
         edge(a.x0, b.x0, view.x0, true) && edge(a.y0, b.y0, view.y0, true) && edge(a.x1, b.x1, view.x1, false) && edge(a.y1, b.y1, view.y1, false)
+            && self.bound.shape.len() == o.bound.shape.len()
+            && self.bound.shape.iter().zip(&o.bound.shape).all(|(a, b)| a.0 == b.0 && a.1 == b.1 && near(&a.2, &b.2))
             && self.bound.round.len() == o.bound.round.len()
             && self.bound.round.iter().zip(&o.bound.round).all(|(a, b)| a.0 == b.0 && a.1 == b.1 && near(&a.2, &b.2))
     }
@@ -653,7 +710,8 @@ impl Painter<'_> {
             let clip = clips.entry(Rc::as_ptr(&c.bound)).or_insert_with(|| {
                 let rect = c.bound.rect.cut(&area);
                 let round = c.bound.round.iter().map(|(r, k, m)| Rc::new(Mask::fill(&Path::rounded(r, k).apply(m), &rect, false)));
-                Clip { rect, masks: round.collect() }
+                let shape = c.bound.shape.iter().map(|(p, odd, m)| Rc::new(Mask::fill(&p.apply(m), &rect, *odd)));
+                Clip { rect, masks: round.chain(shape).collect() }
             });
             let clip = &*clip;
             match &c.draw {
@@ -713,6 +771,9 @@ impl Painter<'_> {
         let plain = round.is_none() && c.m.0[1] == 0.0 && c.m.0[2] == 0.0;
         for x in s.shadow.iter().rev().filter(|x| !x.inset && !canvas) {
             self.shadow(out, c, clip, &full, &round, x);
+        }
+        if canvas && s.dark && s.background.3 < 255 {
+            out.fill_rect(&c.m.rect(&full), clip, Color(18, 18, 18, 255));
         }
         // `body` hat die ganze Seite schon gefüllt; doppelt malen schadet nicht, solange die Farbe deckt.
         if s.background.3 > 0 {

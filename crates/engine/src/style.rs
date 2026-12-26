@@ -10,11 +10,22 @@ use std::rc::Rc;
 /// Eigenschaften, die Oxide auswertet (auch für `@supports`).
 pub const KNOWN: &[&str] = &[
     "display", "position", "top", "right", "bottom", "left", "inset", "float", "clear", "width", "height", "min-width", "min-height", "max-width", "max-height", "margin", "padding", "border",
-    "border-radius", "box-sizing", "overflow", "overflow-x", "overflow-y", "color", "background", "background-color", "background-image", "background-size", "font", "font-size", "font-weight",
+    "color-scheme", "clip-path", "clip", "border-radius", "box-sizing", "overflow", "overflow-x", "overflow-y", "color", "background", "background-color", "background-image", "background-size", "font", "font-size", "font-weight",
     "font-family", "line-height", "text-align", "text-decoration", "text-transform", "letter-spacing", "white-space", "text-overflow", "vertical-align", "opacity", "visibility", "z-index",
     "transform", "box-shadow", "text-shadow", "flex", "flex-direction", "flex-wrap", "order", "align-items", "align-self", "align-content", "justify-content", "gap", "row-gap", "column-gap", "grid",
     "grid-template-columns", "grid-template-rows", "grid-template-areas", "grid-area", "grid-column", "grid-row", "object-fit", "aspect-ratio", "-webkit-line-clamp", "outline", "transition", "animation", "translate", "rotate", "scale", "mask", "mask-image", "mask-size", "mask-position", "mask-repeat", "pointer-events", "cursor", "object-position", "word-break", "overflow-wrap", "font-style", "list-style", "content", "flex-grow", "flex-shrink", "flex-basis", "justify-items", "justify-self", "place-items", "place-content", "background-position", "background-repeat", "background-clip", "transform-origin", "margin-top", "margin-bottom", "margin-left", "margin-right", "padding-top", "padding-bottom", "padding-left", "padding-right", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block",
 ];
+
+/// Form eines Ausschnitts
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cut {
+    /// Abstände von oben, rechts, unten, links und Eckenradien
+    Inset([Len; 4], [Len; 4]),
+    /// Radien (fehlend: bis zur nächsten Seite) und Mitte
+    Ellipse(bool, Option<(Len, Len)>, (Len, Len)),
+    Polygon(bool, Vec<(Len, Len)>),
+    Path(String),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
@@ -254,6 +265,8 @@ pub struct Style {
     pub bg_repeat: Vec<(bool, bool)>,
     /// Nur wo dieser Hintergrund deckt, ist der Kasten zu sehen (`mask`).
     pub mask: Option<Rc<Style>>,
+    /// Ausgeschnittene Form (`clip-path`, `clip`)
+    pub cut: Option<Rc<Cut>>,
     pub bg_text: bool,
     pub underline: bool,
     pub strike: bool,
@@ -278,6 +291,10 @@ pub struct Style {
     pub align_content: Align,
     /// Schaltfläche: Inhalt in der Mitte, nur so breit wie nötig
     pub knob: bool,
+    /// `clip: rect(…)` an verankerten Elementen
+    pub clip: Option<[Option<f32>; 4]>,
+    /// Dunkles Farbschema (`color-scheme`)
+    pub dark: bool,
     pub justify_content: Align,
     pub justify_items: Align,
     pub justify_self: Align,
@@ -389,6 +406,9 @@ impl Style {
             align_self: Align::Auto,
             align_content: Align::Stretch,
             knob: false,
+            clip: None,
+            cut: None,
+            dark: false,
             justify_content: Align::Start,
             justify_items: Align::Stretch,
             justify_self: Align::Auto,
@@ -429,6 +449,7 @@ impl Style {
             text_indent: self.text_indent.clone(),
             letter_spacing: self.letter_spacing,
             word_spacing: self.word_spacing,
+            dark: self.dark,
             wrap: self.wrap,
             keep_space: self.keep_space,
             keep_lines: self.keep_lines,
@@ -545,6 +566,8 @@ impl Style {
             "align-items" => self.align_items = p.align_items,
             "align-self" => self.align_self = p.align_self,
             "align-content" => self.align_content = p.align_content,
+            "clip-path" => self.cut = p.cut.clone(),
+            "clip" => self.clip = p.clip,
             "justify-content" => self.justify_content = p.justify_content,
             "justify-items" => self.justify_items = p.justify_items,
             "justify-self" => self.justify_self = p.justify_self,
@@ -758,6 +781,8 @@ impl Style {
             "z-index" => self.z_index = if l == "auto" { None } else { Some(number(l)? as i32) },
             "transform" => self.transform = moves(l, u)?,
             "transform-origin" => self.transform_origin = place(l, u)?,
+            "clip-path" => self.cut = if l == "none" || l.starts_with("url(") { None } else { Some(Rc::new(cut(l, v, u)?)) },
+            "clip" => self.clip = if l == "auto" { None } else { Some(edges(l, u)?) },
             "box-shadow" => self.shadow = shadows(l, u)?,
             "flex-direction" => (self.column, self.reverse) = (l.starts_with("column"), l.ends_with("reverse")),
             "flex-wrap" => self.flex_wrap = l.starts_with("wrap"),
@@ -1471,7 +1496,7 @@ impl Styler {
         let mut s = base.clone();
         let mut longs = Vec::new();
         for d in decls.iter().filter(|d| !d.name.starts_with("--") && !d.name.contains("animation")) {
-            if let Some(v) = substitute(&d.value, &s.vars, 0) {
+            if let Some(v) = substitute(&d.value, &s.vars, 0).map(|v| light_dark(v, s.dark)) {
                 expand(&d.name, v.trim(), &mut longs);
             }
         }
@@ -1502,9 +1527,17 @@ impl Styler {
                 }
             }
         }
-        let mut longs: Vec<(String, String)> = Vec::new();
-        for d in decls.iter().filter(|d| !d.name.starts_with("--")) {
+        for d in decls.iter().filter(|d| d.name == "color-scheme") {
             if let Some(v) = substitute(&d.value, &s.vars, 0) {
+                s.dark = scheme(&v, env, parent.dark);
+            }
+        }
+        if s.dark && !parent.dark && s.color == Color(0, 0, 0, 255) {
+            s.color = Color(255, 255, 255, 255);
+        }
+        let mut longs: Vec<(String, String)> = Vec::new();
+        for d in decls.iter().filter(|d| !d.name.starts_with("--") && d.name != "color-scheme") {
+            if let Some(v) = substitute(&d.value, &s.vars, 0).map(|v| light_dark(v, s.dark)) {
                 expand(&d.name, v.trim(), &mut longs);
             }
         }
@@ -1652,6 +1685,79 @@ fn hints(dom: &Dom, id: Id) -> Vec<Decl> {
         _ => {}
     }
     out
+}
+
+fn four(l: &[&str], u: &Units) -> Option<[Len; 4]> {
+    let v: Vec<Len> = l.iter().map(|w| Len::parse(w, u)).collect::<Option<_>>()?;
+    let at = |i: usize| v.get(i).cloned();
+    let (a, b) = (at(0)?, at(1).or(at(0))?);
+    Some([a.clone(), b.clone(), at(2).unwrap_or(a), at(3).unwrap_or(b)])
+}
+
+fn cut(l: &str, v: &str, u: &Units) -> Option<Cut> {
+    let i = l.find('(')?;
+    let end = l.rfind(')')?;
+    let (name, body) = (l[..i].trim(), l.get(i + 1..end)?.trim());
+    let w = words(body);
+    Some(match name.rsplit(' ').next()? {
+        "inset" => {
+            let k = w.iter().position(|x| *x == "round").unwrap_or(w.len());
+            let round = w.get(k + 1..).unwrap_or(&[]).split(|x| *x == "/").next().unwrap_or(&[]);
+            Cut::Inset(four(&w[..k], u)?, if round.is_empty() { std::array::from_fn(|_| Len::ZERO) } else { four(round, u)? })
+        }
+        k @ ("circle" | "ellipse") => {
+            let at = w.iter().position(|x| *x == "at").unwrap_or(w.len());
+            let mid = if at < w.len() { place(&w[at + 1..].join(" "), u)? } else { place("50% 50%", u)? };
+            let r: Vec<Len> = w[..at].iter().filter(|x| !x.ends_with("-side")).map(|x| Len::parse(x, u)).collect::<Option<_>>()?;
+            Cut::Ellipse(k == "circle", r.first().map(|a| (a.clone(), r.get(1).unwrap_or(a).clone())), mid)
+        }
+        "polygon" => {
+            let mut parts = split(body, b',');
+            let odd = parts.first() == Some(&"evenodd");
+            if odd || parts.first() == Some(&"nonzero") {
+                parts.remove(0);
+            }
+            Cut::Polygon(odd, parts.iter().map(|p| words(p).as_slice().first_chunk::<2>().and_then(|[a, b]| Some((Len::parse(a, u)?, Len::parse(b, u)?)))).collect::<Option<_>>()?)
+        }
+        "path" => Cut::Path(v.get(i + 1..end)?.split(['"', '\'']).nth(1)?.to_string()),
+        _ => return None,
+    })
+}
+
+/// `rect(oben, rechts, unten, links)`; `auto` heißt: bis zum Rand
+fn edges(l: &str, u: &Units) -> Option<[Option<f32>; 4]> {
+    let body = l.strip_prefix("rect(")?.strip_suffix(')')?.replace(',', " ");
+    let v: Vec<Option<f32>> = words(&body).iter().map(|w| if *w == "auto" { Some(None) } else { Len::parse(w, u).map(|l| Some(l.resolve(0.0))) }).collect::<Option<_>>()?;
+    v.try_into().ok()
+}
+
+fn scheme(v: &str, env: &Env, parent: bool) -> bool {
+    let v = v.to_ascii_lowercase();
+    if matches!(v.trim(), "inherit" | "unset") { parent } else { v.contains("dark") && (env.dark || !v.contains("light")) }
+}
+
+/// Setzt für jedes `light-dark(a, b)` den Wert ein, der zum Farbschema passt.
+fn light_dark(mut v: String, dark: bool) -> String {
+    while let Some(i) = v.find("light-dark(") {
+        let from = i + 11;
+        let (mut depth, mut comma, mut end) = (0, None, v.len());
+        for (k, c) in v[from..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 0 => {
+                    end = from + k;
+                    break;
+                }
+                ')' => depth -= 1,
+                ',' if depth == 0 && comma.is_none() => comma = Some(from + k),
+                _ => {}
+            }
+        }
+        let c = comma.unwrap_or(end);
+        let pick = if dark { v.get(c + 1..end).unwrap_or("") } else { &v[from..c] };
+        v = format!("{}{}{}", &v[..i], pick.trim(), v.get(end + 1..).unwrap_or(""));
+    }
+    v
 }
 
 #[cfg(test)]

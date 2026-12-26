@@ -6,6 +6,7 @@ import html, re, sys, urllib.parse, urllib.request
 log, base, out = sys.argv[1:4]
 text = open(log, encoding="utf-8", errors="replace").read()
 page = text.split("> ABZUG", 1)[1] if "> ABZUG" in text else ""
+page = re.sub(r"gezeichnet in [\d.]+ ms, Takt [\d.]+ ms\n", "", page)
 page = re.sub(r"<script\b.*?</script>", "", page, flags=re.S)
 
 

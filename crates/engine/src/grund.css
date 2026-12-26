@@ -29,7 +29,7 @@ code, kbd, samp, tt, pre { font-family: monospace; font-size: .875em }
 pre { white-space: pre; margin: 1em 0 }
 pre code, pre kbd, pre samp { font-size: 1em }
 mark { background: #ff0; color: #000 }
-a:link { color: #0645c8; text-decoration: underline; cursor: pointer }
+a:link { color: light-dark(#0645c8, #9ab8ff); text-decoration: underline; cursor: pointer }
 abbr[title] { text-decoration: underline }
 center { text-align: center }
 nobr { white-space: nowrap }
@@ -43,13 +43,13 @@ img, svg, video, canvas, iframe, object, embed, audio { display: inline-block }
 video, canvas { object-fit: contain }
 img, video { object-position: 50% 50% }
 svg { overflow: hidden }
-input, button, select, textarea { display: inline-block; font: 13.333px sans-serif; color: #000; text-align: start; text-transform: none; letter-spacing: normal; word-spacing: normal; line-height: normal; text-indent: 0; box-sizing: border-box; margin: 0 }
-input, textarea, select { background: #fff; border: 1px solid #767676; border-radius: 2px; padding: 1px 2px; cursor: text }
+input, button, select, textarea { display: inline-block; font: 13.333px sans-serif; color: light-dark(#000, #fff); text-align: start; text-transform: none; letter-spacing: normal; word-spacing: normal; line-height: normal; text-indent: 0; box-sizing: border-box; margin: 0 }
+input, textarea, select { background: light-dark(#fff, #3b3b3b); border: 1px solid light-dark(#767676, #858585); border-radius: 2px; padding: 1px 2px; cursor: text }
 input { width: calc(11.95em + 6px); white-space: pre; overflow: hidden }
 textarea { white-space: pre-wrap; width: 180px; height: 42px; overflow: auto; font-family: monospace; padding: 2px }
 select { padding: 1px 20px 1px 4px; white-space: pre; cursor: default }
 option { display: block; white-space: pre }
-button, input[type=submit], input[type=button], input[type=reset] { background: #efefef; border: 1px solid #767676; border-radius: 3px; padding: 1px 6px; text-align: center; cursor: default; width: auto; white-space: normal }
+button, input[type=submit], input[type=button], input[type=reset] { background: light-dark(#efefef, #6b6b6b); border: 1px solid light-dark(#767676, #858585); border-radius: 3px; padding: 1px 6px; text-align: center; cursor: default; width: auto; white-space: normal }
 input[type=checkbox], input[type=radio] { width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0; cursor: default }
 input[type=radio] { border-radius: 50%; margin: 3px 3px 0 5px }
 input[type=range], input[type=color], input[type=file], input[type=image] { border: 0; background: none; padding: 0; width: auto; cursor: default }

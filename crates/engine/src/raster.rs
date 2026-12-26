@@ -135,7 +135,7 @@ impl From<&Round> for Round {
 }
 
 /// Geschlossene Linienzüge; Kurven sind schon in Strecken zerlegt.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Path {
     pub lines: Vec<Vec<(f32, f32)>>,
     /// Wie stark der Umriss später vergrößert wird; danach richtet sich, wie fein Kurven zerlegt werden. 0 heißt gar nicht.

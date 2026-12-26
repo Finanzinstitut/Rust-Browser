@@ -42,4 +42,12 @@ fn main() {
     let mut f = std::fs::File::create(&a[2]).unwrap();
     write!(f, "P6 {} {} 255\n", out.width, out.height).unwrap();
     f.write_all(&out.data.iter().flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<u8>>()).unwrap();
+    // Was liegt an einer Stelle übereinander? `schau … x y`
+    if a.len() > 7 {
+        let (x, y) = (num(6, 0.0), num(7, 0.0));
+        for c in p.cmds.iter().filter(|c| c.extent().has(x, y)) {
+            let n = c.node.map_or(String::new(), |n| format!("{} #{} .{}", p.dom.tag(n), p.dom.attr(n, "id").unwrap_or(""), p.dom.attr(n, "class").unwrap_or("")));
+            eprintln!("{n} | {}", c.about());
+        }
+    }
 }

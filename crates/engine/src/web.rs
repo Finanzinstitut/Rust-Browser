@@ -425,7 +425,7 @@ fn computed(s: &Style, name: &str, area: Option<(f32, f32)>) -> String {
         }
         "direction" => "ltr".into(),
         "content" => "normal".into(),
-        "filter" | "clip-path" | "box-shadow" | "text-decoration" | "mask-image" | "backdrop-filter" | "perspective" | "will-change" | "contain" | "list-style-type" => "none".into(),
+        "filter" | "box-shadow" | "text-decoration" | "mask-image" | "backdrop-filter" | "perspective" | "will-change" | "contain" | "list-style-type" => "none".into(),
         _ => {
             if let Some(i) = side("margin-") {
                 return len(&s.margin[i]);
@@ -668,6 +668,12 @@ pub fn setup(vm: &mut Vm) {
         Ok(numbers(vm, &l))
     });
     def!("active", |vm, _| Ok(vm.web.touched.is_some_and(|t| t.elapsed().as_secs() < 5).into()));
+    def!("defined", |vm, a| {
+        let n = vm.string(&a[0])?;
+        vm.page.env.known.insert(n);
+        vm.page.change += 1;
+        Ok(Val::Undef)
+    });
     def!("depth", |vm, _| Ok(vm.web.depth.into()));
     def!("moved", |vm, a| {
         let s = vm.string(&a[0])?;

@@ -39,6 +39,8 @@ pub struct Env {
     pub target: Option<String>,
     /// Bezugselement für `:scope` in `querySelector`
     pub scope: Option<Id>,
+    /// Angemeldete eigene Elemente, für `:defined`
+    pub known: std::collections::HashSet<String>,
 }
 
 pub fn parse(source: &str) -> Sheet {
@@ -522,7 +524,7 @@ impl Selector {
                         "popover-open" => Part::Attr { name: "popover-open".into(), op: '?', value: String::new(), fold: false },
                         "modal" => Part::Attr { name: "%modal".into(), op: '?', value: String::new(), fold: false },
                         // Gibt es, trifft hier aber nie zu.
-                        "fullscreen" | "autofill" | "-webkit-autofill" | "visited" | "host" | "defined" | "picture-in-picture" | "user-invalid" | "-webkit-full-screen" | "default" | "playing" | "paused" => Part::Is(Vec::new()),
+                        "fullscreen" | "autofill" | "-webkit-autofill" | "visited" | "host" | "picture-in-picture" | "user-invalid" | "-webkit-full-screen" | "default" | "playing" | "paused" => Part::Is(Vec::new()),
                         n => STATES.iter().find(|s| **s == n).map_or(Part::Never, |s| Part::State(s)),
                     };
                     compound.push(part);
@@ -698,6 +700,7 @@ fn part(p: &Part, dom: &Dom, id: Id, env: &Env) -> bool {
                 "required" => has("required"),
                 "optional" => field && !has("required"),
                 "placeholder-shown" => has("placeholder") && dom.value(id).is_empty(),
+                "defined" => !dom.tag(id).contains('-') || env.known.contains(dom.tag(id)),
                 "read-write" => matches!(dom.tag(id), "input" | "textarea") && !has("readonly"),
                 "read-only" => !matches!(dom.tag(id), "input" | "textarea") || has("readonly"),
                 _ => true,

@@ -546,7 +546,7 @@ impl Tab {
             Job::Image(u) => {
                 let p = if r.error.is_none() { Picture::read(&r.body) } else { None };
                 if std::env::var_os("OXIDE_LOG").is_some() {
-                    eprintln!("Bild {} {} {:?} {u}", if p.is_some() { "gut" } else { "schlecht" }, r.body.len(), String::from_utf8_lossy(&r.body[..r.body.len().min(16)]));
+                    eprintln!("Bild {} {} {:?} {u}", if p.is_some() { "gut" } else { "schlecht" }, r.body.len(), String::from_utf8_lossy(&r.body[..r.body.len().min(16)]), u = u.chars().take(200).collect::<String>());
                 }
                 self.vm.page.renewed.insert(u.clone());
                 self.vm.page.images.insert(u.clone(), p);

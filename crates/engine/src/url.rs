@@ -175,7 +175,13 @@ impl Url {
                 u.scheme = b.scheme.clone();
                 if !Self::has_host(&u.scheme) {
                     // Zu `about:blank` und `data:` passt nur ein Anker.
-                    return s.is_empty().then(|| Url { hash: u.hash, ..b.clone() });
+                    if s.is_empty() || !b.path.starts_with('/') {
+                        return s.is_empty().then(|| Url { hash: u.hash, ..b.clone() });
+                    }
+                    let (p, q) = s.split_once('?').map_or((s, None), |(p, q)| (p, Some(q)));
+                    let dir = if p.starts_with('/') { "" } else { b.path.rfind('/').map_or("/", |i| &b.path[..=i]) };
+                    (u.path, u.query) = (dots(&format!("{dir}{}", escape(p, ""))), q.map(str::to_string));
+                    return Some(u);
                 }
                 let (p, q) = s.split_once('?').map_or((s, None), |(p, q)| (p, Some(q)));
                 p.replace('\\', "/") + &q.map(|q| format!("?{q}")).unwrap_or_default()
