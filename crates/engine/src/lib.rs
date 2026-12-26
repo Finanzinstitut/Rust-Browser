@@ -2,6 +2,10 @@
 
 pub mod css;
 pub mod dom;
+pub mod font;
 pub mod html;
+pub mod image;
+pub mod inflate;
+pub mod raster;
 pub mod style;
 pub mod value;
