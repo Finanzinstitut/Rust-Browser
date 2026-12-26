@@ -11,6 +11,13 @@ fn main() {
     let dir = std::path::PathBuf::from(&a[1]);
     let num = |i: usize, d: f32| a.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
     let (w, h, s) = (num(2, 1280.0) as usize, num(3, 800.0) as usize, num(4, 1.0));
+    // AUFNAHME=ordner nimmt alles Geladene auf, ABSPIELEN=ordner lädt nur von dort.
+    for (name, play) in [("AUFNAHME", false), ("ABSPIELEN", true)] {
+        if let Some(d) = std::env::var_os(name) {
+            std::fs::create_dir_all(&d).unwrap();
+            let _ = oxide_browser::net::TAPE.set((d.into(), play));
+        }
+    }
     let core = Arc::new(oxide_core::Core::open(&dir).unwrap());
     let (tx, rx) = channel();
     let world = Arc::new(World { net: Net::new(core, Jar::open(dir.join("cookies.json"))), store: Store::open(&dir.join("speicher.db")).unwrap(), news: Mutex::new(tx), wake: Box::new(|| {}) });

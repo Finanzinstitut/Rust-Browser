@@ -351,7 +351,14 @@ impl Shell {
     }
 
     fn core(&self, m: &str, a: Value) -> Result<Value, String> {
-        self.world.net.core.call(m, &a)
+        let mut out = self.world.net.core.call(m, &a);
+        // Die schlichte Fassung von DuckDuckGo kommt mit weniger Skripten aus und ist hier sofort da.
+        if let (true, Ok(Value::String(u))) = (m == "resolve", &mut out) {
+            if let Some(q) = u.strip_prefix("https://duckduckgo.com/?q=") {
+                *u = format!("https://html.duckduckgo.com/html/?q={q}");
+            }
+        }
+        out
     }
 
     /// Rechnet im Hintergrund und meldet sich mit `News::Done`.

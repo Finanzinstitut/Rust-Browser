@@ -4,6 +4,8 @@ agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like
 probe=$1; out=$(mkdir -p "$2"; realpath "$2")
 one() {
     d=$(mktemp -d); u=$2
+    # Ein paar Seiten ganz aufnehmen, um sie später ohne Netz nachzustellen
+    case $1 in duckduckgo|github|wetter|youtube|amazon) export AUFNAHME="$out/aufnahme/$1";; *) unset AUFNAHME;; esac
     printf 'open %s\nidle\nwait 3000\nshot %s/a.ppm\nwheel 640 500 900\nwait 1200\nshot %s/b.ppm\nspeed\nstate\njs document.documentElement.outerHTML.length+" Zeichen, "+document.querySelectorAll("*").length+" Elemente, Text: "+document.body.innerText.slice(0,300)\njs %s\njs "ABZUG"+document.documentElement.outerHTML\n' "$u" "$d" "$d" "${3:-0}" |
         OXIDE_LOG=1 OXIDE_STILL=1 timeout 40 "$probe" "$d/daten" 1280 800 1 > "$out/$1.txt" 2>&1
     echo "$1: Ende $?, $(grep -v '^gezeichnet' "$out/$1.txt" | grep -c .) Meldungen, $(grep -o '[0-9]* Bilder.*' "$out/$1.txt")"

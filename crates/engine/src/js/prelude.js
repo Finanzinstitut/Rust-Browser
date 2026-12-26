@@ -167,4 +167,11 @@
     getYear() { return this.getFullYear() - 1900; },
     [Symbol.toPrimitive](h) { return h === "number" ? this.getTime() : this.toString(); },
   });
+  const slot = (o, k) => { for (; o != null; o = Object.getPrototypeOf(o)) { const d = Object.getOwnPropertyDescriptor(o, k); if (d) return d; } };
+  for (const [n, f] of Object.entries({
+    __lookupGetter__(k) { return slot(Object(this), k)?.get; },
+    __lookupSetter__(k) { return slot(Object(this), k)?.set; },
+    __defineGetter__(k, f) { Object.defineProperty(this, k, { get: f, configurable: true, enumerable: true }); },
+    __defineSetter__(k, f) { Object.defineProperty(this, k, { set: f, configurable: true, enumerable: true }); },
+  })) Object.defineProperty(Object.prototype, n, { value: f, writable: true, configurable: true });
 })();

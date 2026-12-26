@@ -447,9 +447,15 @@ impl Layout<'_> {
         let inner_h = known_h.or_else(|| s.ratio.filter(|_| s.height.is_auto()).map(|r| if s.border_box { w / r } else { inner / r + ch })).map(|h| (h - ch).max(0.0));
         let (x0, y0) = (bor[3] + pad[3], bor[0] + pad[0]);
         let mut through = false;
+        // Greift `min-height` oder `max-height`, verteilen die Kinder diese Höhe statt der eigenen.
+        let within = |lay: &dyn Fn(Option<f32>) -> Flow| {
+            let f = lay(inner_h);
+            let h = self.limit_h(s, f.h + ch, sp.height) - ch;
+            if inner_h.is_none() && (h - f.h).abs() > 0.01 { lay(Some(h)) } else { f }
+        };
         let mut flow = match s.display {
-            Display::Flex | Display::InlineFlex => self.flex(n, inner, inner_h, s),
-            Display::Grid | Display::InlineGrid => self.grid(n, inner, inner_h, s),
+            Display::Flex | Display::InlineFlex => within(&|h| self.flex(n, inner, h, s)),
+            Display::Grid | Display::InlineGrid => within(&|h| self.grid(n, inner, h, s)),
             Display::Table | Display::InlineTable => {
                 let f = self.table(n, inner, inner_h);
                 // Eine Tabelle ist nie schmaler als ihr Inhalt.
@@ -2195,6 +2201,7 @@ mod tests {
         check("<div style='display:flex;flex-direction:column;height:200px'><i id=a style='height:20px'></i><i id=b style='flex:1'></i><i id=c style='height:30px;align-self:flex-end;width:10px'></i></div>", &[("a", "0 0 800 20"), ("b", "0 20 800 150"), ("c", "790 170 10 30")]);
         check("<div style='display:flex;flex-wrap:wrap;width:250px'><i id=a style='width:100px;height:10px'></i><i id=b style='width:100px;height:10px'></i><i id=c style='width:100px;height:10px'></i></div>", &[("b", "100 0 100 10"), ("c", "0 10 100 10")]);
         check("<div style='display:flex;width:100px'><i id=a style='width:100px;height:1px'></i><i id=b style='width:100px;flex-shrink:0'></i></div><div style='display:flex;justify-content:center'><i id=c style='width:10px;height:1px'></i></div>", &[("a", "0 0 0 1"), ("b", "0 0 100 1"), ("c", "395 1 10 1")]);
+        check("<div style='display:flex;align-items:center;min-height:44px'><i id=a style='width:9px;height:20px'></i></div><div style='display:flex;flex-direction:column;justify-content:flex-end;min-height:50px'><i id=b style='height:20px'></i></div><div style='display:grid;align-items:center;min-height:30px'><i id=c style='height:10px'></i></div>", &[("a", "0 12 9 20"), ("b", "0 74 800 20"), ("c", "0 104 800 10")]);
     }
 
     #[test]

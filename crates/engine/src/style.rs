@@ -973,6 +973,12 @@ fn font_size(s: &str, u: &Units, parent: f32) -> Option<f32> {
 
 pub fn url(s: &str) -> Option<String> {
     let inner = s.strip_prefix("url(")?.strip_suffix(')')?;
+    // `url("a.woff")format("woff")`: Nach der Adresse darf ohne Leerzeichen etwas folgen.
+    let inner = match inner.trim_start().chars().next() {
+        Some(q @ ('"' | '\'')) => inner.trim_start()[1..].split_once(q).map_or(inner, |x| x.0),
+        _ if inner.starts_with("data:") => inner,
+        _ => inner.split(')').next().unwrap_or(inner),
+    };
     Some(unquote(inner))
 }
 

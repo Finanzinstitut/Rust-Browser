@@ -38,6 +38,34 @@ pub struct Net {
     gate: Gate,
 }
 
+/// Aufnahme echter Seiten für die Fehlersuche; nur das Prüfprogramm setzt sie. `true`: abspielen statt laden
+pub static TAPE: std::sync::OnceLock<(std::path::PathBuf, bool)> = std::sync::OnceLock::new();
+
+fn tape(url: &str, whole: bool) -> String {
+    let url = url.split('#').next().unwrap_or("");
+    let url = if whole { url } else { url.split('?').next().unwrap_or("") };
+    use sha2::Digest;
+    sha2::Sha256::digest(url).iter().take(12).map(|b| format!("{b:02x}")).collect()
+}
+
+fn play(dir: &std::path::Path, url: &str) -> Response {
+    let read = |n: String| std::fs::read(dir.join(n)).ok();
+    let Some(d) = read(tape(url, true)).or_else(|| read(tape(url, false))) else { return failed(url, "nicht aufgenommen") };
+    let cut = d.iter().position(|b| *b == b'\n').unwrap_or(d.len());
+    let Ok((status, url, headers)) = serde_json::from_slice(&d[..cut]) else { return failed(url, "Aufnahme beschädigt") };
+    Response { status, url, headers, body: d[(cut + 1).min(d.len())..].to_vec(), error: None }
+}
+
+fn record(dir: &std::path::Path, url: &str, r: &Response) {
+    let headers: Vec<_> = r.headers.iter().filter(|h| h.0 != "set-cookie").collect();
+    let mut d = serde_json::to_vec(&(r.status, &r.url, headers)).unwrap_or_default();
+    d.push(b'\n');
+    d.extend(&r.body);
+    for n in [tape(url, true), tape(url, false)] {
+        let _ = std::fs::write(dir.join(n), &d);
+    }
+}
+
 /// Seite, für die geladen wird, und ihr Zähler für Blockiertes
 pub struct Page {
     pub url: String,
@@ -129,7 +157,16 @@ impl Net {
             }
             *n += 1;
         }
-        let out = self.follow(r, page);
+        let out = match TAPE.get() {
+            Some((dir, true)) => play(dir, &r.url),
+            tape => {
+                let out = self.follow(r, page);
+                if let (Some((dir, _)), None) = (tape, &out.error) {
+                    record(dir, &r.url, &out);
+                }
+                out
+            }
+        };
         if std::env::var_os("OXIDE_LOG").is_some() && r.kind != "image" {
             eprintln!("Netz {} {} {} {}", r.kind, out.status, out.error.as_deref().unwrap_or("-"), r.url.chars().take(200).collect::<String>());
         }
