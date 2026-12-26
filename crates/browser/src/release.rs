@@ -6,9 +6,11 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::time::Duration;
 
-const LATEST: &str = "https://api.github.com/repos/Finanzinstitut/Rust-Browser/releases/latest";
+const LIST: &str = "https://api.github.com/repos/Finanzinstitut/Rust-Browser/releases?per_page=40";
 const DOWNLOADS: &str = "https://github.com/Finanzinstitut/Rust-Browser/releases/download/";
 const FILE: &str = "Oxide-Pur.exe";
+/// Oxide Pur hat eigene Versionsnummern und eigene Marken neben denen des bisherigen Oxide.
+const TAG: &str = "pur-v";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
@@ -27,9 +29,14 @@ fn agent(limit: u64) -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(limit))).user_agent("Oxide").build().into()
 }
 
-/// Liest die Antwort von GitHub; `None`, wenn nichts Neueres oder keine Datei für Windows dabei ist.
+/// Sucht die neueste Version in der Liste von GitHub; `None`, wenn es nichts Neueres gibt.
+fn newest(list: &Value, current: &str, downloads: &str) -> Option<Release> {
+    let all = list.as_array()?.iter().filter(|r| r["draft"] != true && r["prerelease"] != true);
+    all.filter_map(|r| parse(r, current, downloads)).max_by_key(|r| number(&r.version))
+}
+
 fn parse(body: &Value, current: &str, downloads: &str) -> Option<Release> {
-    let version = body["tag_name"].as_str()?.trim_start_matches('v').to_string();
+    let version = body["tag_name"].as_str()?.strip_prefix(TAG)?.to_string();
     let asset = body["assets"].as_array()?.iter().find(|a| a["name"] == FILE)?;
     let url = asset["browser_download_url"].as_str().filter(|u| u.starts_with(downloads))?;
     // Ohne Prüfsumme wird nichts angeboten.
@@ -46,9 +53,9 @@ fn parse(body: &Value, current: &str, downloads: &str) -> Option<Release> {
 pub fn check() -> Result<Option<Release>, String> {
     // Nur für Tests: andere Quelle, z. B. ein Server auf diesem Rechner.
     let test = std::env::var("OXIDE_UPDATE_URL").ok();
-    let (latest, downloads) = test.as_deref().map_or((LATEST, DOWNLOADS), |t| (t, "http://127.0.0.1"));
+    let (latest, downloads) = test.as_deref().map_or((LIST, DOWNLOADS), |t| (t, "http://127.0.0.1"));
     match agent(20).get(latest).call() {
-        Ok(mut r) => Ok(parse(&r.body_mut().read_json().map_err(err)?, env!("CARGO_PKG_VERSION"), downloads)),
+        Ok(mut r) => Ok(newest(&r.body_mut().read_json().map_err(err)?, env!("CARGO_PKG_VERSION"), downloads)),
         // Noch nichts veröffentlicht.
         Err(ureq::Error::StatusCode(404)) => Ok(None),
         Err(e) => Err(err(e)),
@@ -92,15 +99,19 @@ mod tests {
 
     #[test]
     fn offers_only_newer_and_safe_files() {
-        let (good, sum) = (format!("{DOWNLOADS}v0.10.0/Oxide-Pur.exe"), json!(format!("sha256:{}", "a".repeat(64))));
+        let (good, sum) = (format!("{DOWNLOADS}pur-v0.10.0/Oxide-Pur.exe"), json!(format!("sha256:{}", "a".repeat(64))));
         let find = |b: &Value, now: &str| parse(b, now, DOWNLOADS);
-        let new = find(&answer("v0.10.0", &good, sum.clone()), "0.9.3").unwrap();
+        let new = find(&answer("pur-v0.10.0", &good, sum.clone()), "0.9.3").unwrap();
         assert_eq!((new.version.as_str(), new.notes.as_str()), ("0.10.0", "Neu"));
-        assert!(find(&answer("v0.10.0", &good, sum.clone()), "0.10.0").is_none());
-        assert!(find(&answer("v0.10.0", &good, sum.clone()), "1.0.0").is_none());
-        assert!(find(&answer("v0.10.0", "https://example.com/Oxide-Pur.exe", sum), "0.1.0").is_none());
-        assert!(find(&answer("v0.10.0", &good, Value::Null), "0.1.0").is_none());
-        assert!(find(&json!({"message": "Not Found"}), "0.1.0").is_none());
+        assert!(find(&answer("pur-v0.10.0", &good, sum.clone()), "0.10.0").is_none());
+        assert!(find(&answer("pur-v0.10.0", &good, sum.clone()), "1.0.0").is_none());
+        assert!(find(&answer("pur-v0.10.0", "https://example.com/Oxide-Pur.exe", sum.clone()), "0.1.0").is_none());
+        assert!(find(&answer("pur-v0.10.0", &good, Value::Null), "0.1.0").is_none());
+        let old = answer("v9.0.0", &good, sum.clone());
+        assert!(find(&old, "0.1.0").is_none());
+        let list = json!([old, answer("pur-v0.2.0", &good, sum.clone()), answer("pur-v0.10.0", &good, sum)]);
+        assert_eq!(newest(&list, "0.1.0", DOWNLOADS).unwrap().version, "0.10.0");
+        assert!(newest(&json!({"message": "Not Found"}), "0.1.0", DOWNLOADS).is_none());
     }
 
     #[test]

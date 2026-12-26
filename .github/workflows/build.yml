@@ -1,7 +1,7 @@
 name: Bauen und auf echten Systemen testen
 on:
   push:
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", "crates/engine/**", "crates/browser/**", ".github/workflows/pur.yml", "tests/device/pur.ps1", "tests/device/seiten.sh"]
   workflow_dispatch:
 permissions:
   contents: read

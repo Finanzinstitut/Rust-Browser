@@ -1,0 +1,67 @@
+name: Oxide Pur (eigene Engine)
+on:
+  push:
+    paths: ["crates/browser/**", "crates/engine/**", "crates/core/**", "Cargo.lock", ".github/workflows/pur.yml", "tests/device/pur.ps1", "tests/device/seiten.sh"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  # Tests und Bilder von echten Seiten
+  engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: "target\n~/.cargo/registry", key: "pur-linux-${{ hashFiles('Cargo.lock') }}" }
+      - run: cargo test --profile probe -p oxide-engine -p oxide-browser
+      - run: cargo build --profile probe -p oxide-browser --example probe
+      - name: Echte Seiten
+        if: always()
+        timeout-minutes: 8
+        run: |
+          (sudo apt-get install -y imagemagick fonts-liberation fonts-dejavu fonts-noto-color-emoji || (sudo apt-get update && sudo apt-get install -y imagemagick fonts-liberation fonts-dejavu)) > /dev/null
+          bash tests/device/seiten.sh target/probe/examples/probe seiten
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: seiten, path: seiten }
+
+  windows:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: "target\n~/.cargo/registry", key: "pur-windows-${{ hashFiles('Cargo.lock') }}" }
+      - run: cargo build --release -p oxide-browser
+      - name: Bedienen
+        timeout-minutes: 8
+        shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download v0.3.1 -p Oxide.exe -D alt
+          ./tests/device/pur.ps1 alt/Oxide.exe target/release/oxide-pur.exe shots 2>&1 | Tee-Object shots.txt
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pur, path: "target/release/oxide-pur.exe\nshots\nshots.txt" }
+
+  # Jede neue Versionsnummer in crates/browser/Cargo.toml wird veröffentlicht; Oxide Pur bietet sie dann selbst an.
+  # Das bisherige Oxide sieht davon nichts: Es schaut nur auf die als neueste markierte Veröffentlichung.
+  veroeffentlichen:
+    needs: [engine, windows]
+    if: false # erst einschalten, wenn die Prüfungen auf echtem Windows bestanden sind
+    runs-on: ubuntu-latest
+    permissions: { contents: write, actions: read }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: pur, path: fertig }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/browser/Cargo.toml | head -1)
+          if gh release view "pur-v$v" > /dev/null 2>&1; then echo "$v gibt es schon"; exit 0; fi
+          cp fertig/target/release/oxide-pur.exe Oxide-Pur.exe
+          gh release create "pur-v$v" Oxide-Pur.exe --latest=false --target "$GITHUB_SHA" --title "Oxide Pur $v" --notes-file crates/browser/NEUES.md
