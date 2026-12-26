@@ -62,17 +62,41 @@ Go $login 4; Screen 'anmeldung'
 $c = Get-Content -ErrorAction SilentlyContinue (Join-Path $Out 'cookies.txt') | Select-Object -First 1
 Check 'Anmeldung aus dem bisherigen Oxide uebernommen' ($c -like '*sitzung=bleibt*') $c
 Check 'Profil des bisherigen Oxide unveraendert installiert' ((Get-FileHash "$env:LOCALAPPDATA\Programs\Oxide\Oxide.exe").Hash -eq $before)
+# Gesperrter Tresor: Die Karte fragt gleich auf der Seite nach dem Master-Passwort
+Remove-Item -ErrorAction SilentlyContinue (Join-Path $Out 'results.txt')
+Keys 'Regenbogen-47-Kiesel' 0.5; Keys '{ENTER}' 4; Screen 'tresor-offen'
+$r = Get-Content -Encoding utf8 -ErrorAction SilentlyContinue (Join-Path $Out 'results.txt') | Select-Object -Last 1
+Check 'Tresor auf der Seite geoeffnet, Login ausgefuellt' ($r -like '*lena*geheim-1*') $r
 Go 'http://localtest.me:8098/' 4; Screen 'testseite'
 '--- Ergebnisse der Testseite'; Get-Content -Encoding utf8 -ErrorAction SilentlyContinue (Join-Path $Out 'results.txt')
 
 # Fenster
-$small = Rect; Keys '% ' 0.3; Keys '{ESC}' 0.3
+$small = Rect; $full = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+Keys '{F11}' 1.5; Screen 'vollbild'; $r = New-Object M+R; [M]::GetWindowRect($p.MainWindowHandle, [ref]$r) | Out-Null
+Check 'Vollbild fuellt den Bildschirm' ($r.l -le 0 -and $r.t -le 0 -and $r.r -ge $full.Width -and $r.b -ge $full.Height) (Rect); Keys '{F11}' 1.5
+Check 'Groesse nach dem Vollbild wieder wie vorher' ((Rect) -eq $small) (Rect)
 [M]::ShowWindow($p.MainWindowHandle, 3) | Out-Null; Start-Sleep 1; Screen 'maximiert'; "Maximiert: $(Rect), vorher $small"
-Keys '{F11}' 1.5; Screen 'vollbild'; Keys '{F11}' 1.5
 [M]::ShowWindow($p.MainWindowHandle, 9) | Out-Null; Start-Sleep 1; Check 'Groesse nach dem Maximieren wieder wie vorher' ((Rect) -eq $small) (Rect)
+Keys '% ' 0.5; Screen 'systemmenue'; Keys '{ESC}' 0.5; Keys '{F11}' 1.5
+Check 'Tasten gehen nach dem Systemmenue weiter' ((Rect) -ne $small) (Rect); if ((Rect) -ne $small) { Keys '{F11}' 1 }
 Keys '^t' 1.5; Screen 'neuer-tab'; Keys '^h' 2; Screen 'verlauf'; Keys '^w' 1
 $p.Refresh(); "Speicher: {0:n0} MB" -f ($p.WorkingSet64 / 1MB)
 $p.CloseMainWindow() | Out-Null; Check 'beendet sich sauber' ($p.WaitForExit(8000))
+
+# Selbst aktualisieren: Der Testserver bietet eine neuere Fassung an, ein Klick auf der Karte genügt
+$next = Join-Path $Out 'Oxide-Pur.exe'; [IO.File]::WriteAllBytes($next, [IO.File]::ReadAllBytes($New) + [byte[]](1..16)); $hash = (Get-FileHash $next).Hash.ToLower()
+$asset = @{ name = 'Oxide-Pur.exe'; size = (Get-Item $next).Length; digest = "sha256:$hash"; browser_download_url = 'http://127.0.0.1:8098/Oxide-Pur.exe' }
+[IO.File]::WriteAllText((Join-Path $Out 'latest.json'), (ConvertTo-Json -Depth 5 -InputObject @(@{ tag_name = 'pur-v99.0.0'; body = '- Testnotiz'; assets = @($asset) })))
+$env:OXIDE_UPDATE_URL = 'http://127.0.0.1:8098/latest.json'
+Start-Process "$dir\Oxide-Pur.exe" -RedirectStandardError (Join-Path $Out 'update.txt'); Wait-Pur 20 | Out-Null; Start-Sleep 9; Screen 'neue-version'
+$old = (Pur)[0].Id; Front; Click -117 236 1; Screen 'aktualisiert-gerade'; Start-Sleep 9; Screen 'nach-dem-update'
+Check 'Aktualisierung eingespielt' ((Get-FileHash "$dir\Oxide-Pur.exe").Hash.ToLower() -eq $hash)
+$p = (Pur)[0]; Check 'startet danach von selbst neu' ($p -and $p.Id -ne $old)
+$env:OXIDE_UPDATE_URL = $null; Go $login 4; Screen 'login-nach-update'
+$c = Get-Content -ErrorAction SilentlyContinue (Join-Path $Out 'cookies.txt') | Select-Object -Last 1
+Check 'Anmeldung nach der Aktualisierung noch da' ($c -like '*sitzung=bleibt*') $c
+if ($p) { $p.CloseMainWindow() | Out-Null; Check 'beendet sich sauber' ($p.WaitForExit(8000)) }
+Remove-Item $next, (Join-Path $Out 'latest.json') -ErrorAction SilentlyContinue
 
 # Echte Seiten, jede in einem frischen Profil
 $sites = [ordered]@{ wikipedia = 'https://de.wikipedia.org/wiki/Rust_(Programmiersprache)'; google = 'https://www.google.com/search?q=rust'; heise = 'https://www.heise.de/'; github = 'https://github.com/rust-lang/rust' }

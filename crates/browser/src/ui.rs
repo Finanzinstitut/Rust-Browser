@@ -2233,7 +2233,7 @@ impl Shell {
             }
             Card::Update { release, percent } => {
                 title(c, ic::DOWN, &format!("Oxide Pur {} ist da", release.version));
-                c.text("Passwörter, Anmeldungen und Tabs bleiben erhalten.", l, r.y0 + 56.0, 13.0, 400, k.dim, inner);
+                c.text("Passwörter, Logins und Tabs bleiben.", l, r.y0 + 56.0, 13.0, 400, k.dim, inner);
                 if !release.notes.is_empty() {
                     c.text(release.notes.lines().find(|l| !l.trim().is_empty()).unwrap_or(""), l, r.y0 + 80.0, 13.0, 400, k.fg, inner);
                 }
