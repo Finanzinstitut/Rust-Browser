@@ -633,7 +633,7 @@ impl Tab {
 
     /// Wann spätestens wieder `tick` nötig ist, in Millisekunden
     pub fn due(&self) -> Option<f64> {
-        if self.vm.web.frames || self.vm.page.motion.active() || !self.vm.page.is_fresh() || !self.vm.web.scripts.is_empty() || !self.load.waiting.is_empty() {
+        if self.vm.web.frames || self.vm.page.motion.active() || !self.vm.page.is_fresh() || self.vm.web.renewed || !self.vm.web.scripts.is_empty() || !self.load.waiting.is_empty() {
             return Some(0.0);
         }
         let now = self.vm.web.now();
@@ -700,10 +700,10 @@ impl Tab {
     }
 
     pub fn layout(&mut self) {
-        if !self.vm.page.is_fresh() {
+        flush(&mut self.vm);
+        if std::mem::take(&mut self.vm.web.renewed) {
             self.mark = None;
             self.vm.web.selection.clear();
-            flush(&mut self.vm);
             self.reveal();
             self.dirty = true;
             let t = self.vm.page.title();
@@ -1308,6 +1308,21 @@ mod tests {
         t.tick(true);
         t.tick(true);
         assert_eq!(js(&mut t, "getComputedStyle(a).opacity+l.at(-1)"), "0fertig");
+        });
+    }
+
+    /// Misst ein Skript nach einer Änderung etwas aus, ist das Layout schon neu; gezeichnet werden muss trotzdem.
+    #[test]
+    fn measured_changes_are_drawn_too() {
+        on_stack(|| {
+            let mut t = open("<div id=a>A</div>", &[]);
+            t.tick(true);
+            t.paint(&mut Pixmap::new(100, 100));
+            assert!(!t.dirty);
+            js(&mut t, "a.style.width='30px';a.offsetWidth");
+            assert_eq!(t.due(), Some(0.0));
+            t.tick(true);
+            assert!(t.dirty);
         });
     }
 

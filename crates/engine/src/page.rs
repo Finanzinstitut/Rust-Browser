@@ -451,6 +451,20 @@ impl Page {
                 image.fill_rect(m, &clip, *c);
             }
         }
+        if cfg!(test) || std::env::var_os("OXIDE_PRUEFE").is_some() {
+            let mut all = Pixmap::new(out.width, out.height);
+            all.data.fill([255; 4]);
+            painter.paint(&self.cmds, &mut all, &view);
+            for (m, c) in &marks {
+                all.fill_rect(m, &all.clip(), *c);
+            }
+            let far = |a: &[u8; 4], b: &[u8; 4]| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 24);
+            let bad: Vec<usize> = (0..all.data.len()).filter(|i| far(&all.data[*i], &image.data[*i])).collect();
+            if let Some(i) = bad.first().filter(|_| bad.len() > 20) {
+                eprintln!("FALSCH gezeichnet: {} Punkte ab {},{}; Bereiche {areas:?}", bad.len(), i % out.width, i / out.width);
+                assert!(!cfg!(test), "falsch aufgefrischt");
+            }
+        }
         out.data.copy_from_slice(&image.data);
         self.renewed.clear();
         self.last = Some(Last { image, cmds: self.cmds.clone(), scroll: self.scroll.page, scale: self.scale, marks, svgs });

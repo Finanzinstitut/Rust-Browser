@@ -162,13 +162,15 @@ pub struct Web {
     pub moved: bool,
     /// Wann zuletzt geklickt oder getippt wurde; ohne das darf nichts aufspringen.
     pub touched: Option<Instant>,
+    /// Neu gerechnet, aber noch nicht gezeichnet; auch ein Skript kann das auslösen, indem es etwas ausmisst.
+    pub renewed: bool,
     /// Länge des Verlaufs
     pub depth: usize,
 }
 
 impl Web {
     pub fn new(url: Url, fonts: Rc<Fonts>, host: Box<dyn Host>) -> Web {
-        Web { url, fonts, host, asks: Vec::new(), needs: Vec::new(), timers: Vec::new(), frames: false, scripts: Vec::new(), started: HashSet::new(), images: Vec::new(), imports: Vec::new(), caret: None, ready: "loading", referrer: String::new(), script: None, selection: String::new(), next: 1, born: Instant::now(), moved: false, touched: None, depth: 1 }
+        Web { url, fonts, host, asks: Vec::new(), needs: Vec::new(), timers: Vec::new(), frames: false, scripts: Vec::new(), started: HashSet::new(), images: Vec::new(), imports: Vec::new(), caret: None, ready: "loading", referrer: String::new(), script: None, selection: String::new(), next: 1, born: Instant::now(), moved: false, touched: None, renewed: false, depth: 1 }
     }
 
     pub fn now(&self) -> f64 {
@@ -217,6 +219,7 @@ pub fn flush(vm: &mut Vm) {
         let fonts = vm.web.fonts.clone();
         let more = vm.page.update(&fonts);
         vm.web.needs.extend(more);
+        vm.web.renewed = true;
     }
 }
 
