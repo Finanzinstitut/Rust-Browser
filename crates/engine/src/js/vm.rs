@@ -421,6 +421,12 @@ pub struct Vm {
     depth: usize,
     ticks: u32,
     limit: Option<Instant>,
+    /// Adresse des Skripts, das gerade geladen wird, und die der schon geladenen
+    pub origin: Rc<str>,
+    origins: Vec<(Rc<str>, Rc<str>)>,
+    chatty: bool,
+    /// Messfühler: Zeitpunkt der letzten Probe
+    probe: Option<Instant>,
     dead: bool,
     stack: Vec<Rc<Proto>>,
     templates: HashMap<(usize, u32), (Rc<Proto>, Ref)>,
@@ -448,7 +454,7 @@ impl Vm {
     pub fn new(page: Page) -> Vm {
         let mut vm = Vm {
             heap: Vec::new(), free: Vec::new(), names: Names::default(), global: Ref(0), lexicals: FastMap::default(), protos: Protos::default(),
-            jobs: VecDeque::new(), depth: 0, ticks: 0, limit: None, dead: false, stack: Vec::new(), templates: HashMap::new(), modules: HashMap::new(),
+            jobs: VecDeque::new(), depth: 0, ticks: 0, limit: None, origin: "".into(), origins: Vec::new(), chatty: std::env::var("OXIDE_LOG").is_ok_and(|v| v == "2"), probe: std::env::var_os("OXIDE_MESSEN").map(|_| Instant::now()), dead: false, stack: Vec::new(), templates: HashMap::new(), modules: HashMap::new(),
             current: None, roots: HashMap::new(), nodes: HashMap::new(), fresh: 0, errors: Vec::new(), letters: (0..128u8).map(|c| Rc::new(Text::new((c as char).to_string()))).collect(), unhandled: Vec::new(), page, web: crate::web::Web::new(crate::url::Url::default(), Rc::new(crate::font::Fonts::default()), Box::new(crate::web::NoHost)), selectors: HashMap::new(), seed: 0, zone: super::date::local,
         };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
@@ -622,16 +628,25 @@ impl Vm {
         Val::Obj(e)
     }
 
-    /// Kopfzeile und die offenen Aufrufe
+    /// Kopfzeile und die offenen Aufrufe, geschrieben wie bei den großen Browsern: Manche Skripte lesen das.
     pub fn trace(&self, head: &str) -> String {
+        use std::fmt::Write;
         let mut s = head.to_string();
         for p in self.stack.iter().rev().take(12) {
-            let line = p.source.as_ref().map_or(0, |t| t.as_bytes()[..p.range.0.min(t.len())].iter().filter(|c| **c == b'\n').count() + 1);
-            s.push_str(&format!("\n    at {} (Zeile {line}, Stelle {})", p.name.as_deref().unwrap_or("<anonymous>"), p.range.0));
+            let text = p.source.as_deref().unwrap_or("");
+            if p.line.get().0 == 0 {
+                let before = &text.as_bytes()[..p.range.0.min(text.len())];
+                let from = before.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
+                p.line.set((before.iter().filter(|c| **c == b'\n').count() as u32 + 1, (before.len() - from) as u32 + 1));
+            }
+            let ((line, col), url) = (p.line.get(), self.origins.iter().rev().find(|o| p.source.as_ref().is_some_and(|s| Rc::ptr_eq(s, &o.0))).map_or("anonymous", |o| &o.1));
+            let _ = match p.name.as_deref().filter(|n| !n.is_empty()) {
+                Some(n) => write!(s, "\n    at {n} ({url}:{line}:{col})"),
+                None => write!(s, "\n    at {url}:{line}:{col}"),
+            };
             // Bei der Fehlersuche gleich zeigen, was dort steht
-            if s.len() < 6000 && std::env::var_os("OXIDE_LOG").is_some() {
-                let t = p.source.as_ref().map_or("", |t| t.get(p.range.0..).unwrap_or(""));
-                s.push_str(&format!("    ⟦{}⟧", t.chars().take(700).collect::<String>().replace('\n', " ")));
+            if s.len() < 6000 && self.chatty {
+                s.push_str(&format!("    ⟦{}⟧", text.get(p.range.0..).unwrap_or("").chars().take(700).collect::<String>().replace('\n', " ")));
             }
         }
         s
@@ -1953,11 +1968,21 @@ impl Vm {
     /// Legt fest, wie lange die nächste Aufgabe höchstens rechnen darf.
     pub fn start(&mut self, limit: Duration) {
         self.limit = Some(Instant::now() + limit);
+        self.probe = self.probe.map(|_| Instant::now());
         self.dead = false;
     }
 
+    fn source(&mut self, src: &str) -> Rc<str> {
+        let s: Rc<str> = src.into();
+        if !self.origin.is_empty() {
+            self.origins.push((s.clone(), self.origin.clone()));
+        }
+        s
+    }
+
     pub fn eval(&mut self, src: &str) -> Res {
-        let compiled = super::parse::program(src, false).and_then(|p| compile::script(&p, src.into(), &mut self.names, false));
+        let text = self.source(src);
+        let compiled = super::parse::program(src, false).and_then(|p| compile::script(&p, text, &mut self.names, false));
         let p = match compiled {
             Ok(p) => p,
             Err(e) => return Err(self.error("SyntaxError", &e)),
@@ -1987,7 +2012,10 @@ impl Vm {
 
     /// Meldet ein Modul an und liefert, was es selbst braucht.
     pub fn add_module(&mut self, url: &str, src: &str, find: impl Fn(&str) -> String) -> Res<Vec<Rc<str>>> {
-        let compiled = super::parse::program(src, true).and_then(|p| compile::script(&p, src.into(), &mut self.names, true));
+        let page = std::mem::replace(&mut self.origin, url.into());
+        let text = self.source(src);
+        let compiled = super::parse::program(src, true).and_then(|p| compile::script(&p, text, &mut self.names, true));
+        self.origin = page;
         let proto = match compiled {
             Ok(p) => p,
             Err(e) => return Err(self.error("SyntaxError", &e)),
@@ -2297,6 +2325,13 @@ impl Vm {
 
     fn tick(&mut self) -> Res<()> {
         self.ticks += 1;
+        if self.ticks & 127 == 0 {
+            if let Some(p) = self.probe.filter(|p| p.elapsed().as_millis() >= 2) {
+                let l: Vec<String> = self.stack.iter().rev().take(14).map(|p| format!("{}@{}", p.name.as_deref().unwrap_or("?"), p.range.0)).collect();
+                eprintln!("MESS {} {}", p.elapsed().as_millis(), l.join("|"));
+                self.probe = Some(Instant::now());
+            }
+        }
         if self.ticks & 1023 == 0 && (self.heap.len() > 40_000_000 || self.limit.is_some_and(|l| Instant::now() > l)) {
             self.dead = true;
             return self.range_error("Das Skript rechnet zu lange und wurde angehalten");

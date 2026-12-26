@@ -96,6 +96,8 @@ pub struct Proto {
     pub strict: bool,
     pub source: Option<Rc<str>>,
     pub range: (usize, usize),
+    /// Zeile und Spalte des Anfangs, sobald jemand danach gefragt hat
+    pub line: std::cell::Cell<(u32, u32)>,
     /// Bei Modulen: was sie laden
     pub imports: Vec<Name>,
 }

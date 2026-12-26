@@ -1288,7 +1288,11 @@ impl Layout<'_> {
         let mut tracks = Self::unfold(&s.columns, cw, gap, kids.len());
         let (places, cols, _) = self.places(&kids, s, tracks.len().max(s.areas.first().map_or(0, Vec::len)));
         tracks.resize(cols, s.auto_columns.clone());
-        let w: Vec<(usize, usize, f32, f32)> = kids.iter().zip(&places).map(|(k, p)| (p.0, p.2, self.outer_widths(k).0, self.outer_widths(k).1)).collect();
+        let w: Vec<(usize, usize, f32, f32)> = kids.iter().zip(&places).map(|(k, p)| {
+            let (least, most) = self.outer_widths(k);
+            let small = !content && k.style.width.is_auto() && slack(&k.style, &tracks, p.0, p.2);
+            (p.0, p.2, if small { k.style.min_width.get(Some(cw)).unwrap_or(0.0).min(least) } else { least }, most)
+        }).collect();
         // Für die eigene Mindest- und Höchstbreite zählt nur der Inhalt.
         let free = if content { if cw.is_finite() { Some(0.0) } else { None } } else { Some(cw) };
         solve(&tracks, free, gap, &w, if s.justify_content == Align::Start || s.justify_content == Align::Stretch { !content } else { false }, content)
@@ -1322,7 +1326,9 @@ impl Layout<'_> {
             let w = line(&cols, gx, p.0, p.2).1;
             let f = lay(i, (w, None), None);
             let h = f.h + kids[i].style.margin[0].resolve(w) + kids[i].style.margin[2].resolve(w);
-            needs.push((p.1, p.3, h, h));
+            let ks = &kids[i].style;
+            let least = if ks.height.is_auto() && slack(ks, &tracks, p.1, p.3) { ks.min_height.get(ch).unwrap_or(0.0) } else { h };
+            needs.push((p.1, p.3, least.min(h), h));
         }
         let rows = solve(&tracks, ch, gy, &needs, matches!(s.align_content, Align::Stretch | Align::Start), false);
         let total = |v: &[f32], g: f32| v.iter().sum::<f32>() + g * v.len().saturating_sub(1) as f32;
@@ -1515,19 +1521,23 @@ impl Table {
         let mut t = Table { cols: 0, rows: Vec::new(), groups: Vec::new(), cells: Vec::new(), captions: Vec::new() };
         let mut taken: Vec<Vec<bool>> = Vec::new();
         let anon = |d: Display, kids: Vec<Rc<Node>>| Rc::new(Node::new(None, Rc::new(Style { display: d, ..n.style.child() }), Kind::Box, kids));
-        for k in n.children.iter().filter(|k| !k.is_blank_text() && !k.style.is_out_of_flow()) {
+        let proper = |k: &Node| matches!(k.style.display, Display::Rows | Display::Row | Display::Caption);
+        // Was ohne Zeile dasteht, teilt sich mit seinen Nachbarn eine.
+        let lines = |kids: &[Rc<Node>]| -> Vec<Rc<Node>> {
+            let kids: Vec<Rc<Node>> = kids.iter().filter(|k| !k.is_blank_text() && !k.style.is_out_of_flow()).cloned().collect();
+            kids.chunk_by(|a, b| !proper(a) && !proper(b)).map(|l| if proper(&l[0]) { l[0].clone() } else { anon(Display::Row, l.to_vec()) }).collect()
+        };
+        for k in lines(&n.children) {
             match k.style.display {
                 Display::Rows => {
                     let from = t.rows.len();
-                    for r in k.children.iter().filter(|r| !r.is_blank_text()) {
-                        let r = if r.style.display == Display::Row { r.clone() } else { anon(Display::Row, vec![r.clone()]) };
+                    for r in lines(&k.children) {
                         t.row(&r, &mut taken);
                     }
                     t.groups.push((k.clone(), from, t.rows.len()));
                 }
-                Display::Row => t.row(k, &mut taken),
-                Display::Caption => t.captions.push(k.clone()),
-                _ => t.row(&anon(Display::Row, vec![k.clone()]), &mut taken),
+                Display::Caption => t.captions.push(k),
+                _ => t.row(&k, &mut taken),
             }
         }
         t.groups.retain(|g| g.2 > g.1);
@@ -1578,6 +1588,12 @@ impl Table {
     fn spacing(&self, s: &Style) -> f32 {
         if s.border_collapse { 0.0 } else { s.border_spacing.0 }
     }
+}
+
+/// Darf ein Feld im Grid kleiner werden als sein Inhalt? Ja, wenn er abgeschnitten wird oder sich über Anteile (`fr`) erstreckt.
+fn slack(s: &Style, tracks: &[Track], at: usize, n: usize) -> bool {
+    let flexible = |t: &Track| matches!(t, Track::Fr(_)) || matches!(t, Track::MinMax(_, b) if matches!(**b, Track::Fr(_)));
+    s.overflow_x != Overflow::Visible || (n > 1 && tracks[at.min(tracks.len())..(at + n).min(tracks.len())].iter().any(flexible))
 }
 
 /// Größen der Spalten oder Zeilen eines Grids. `items`: Beginn, Anzahl, Mindest- und Wunschmaß.
@@ -2211,6 +2227,8 @@ mod tests {
         check("<div style='display:grid;grid-template-columns:100px 1fr 2fr;gap:10px'><i id=a style='height:20px'></i><i id=b></i><i id=c></i><i id=d style='grid-column:2/4;height:5px'></i></div>", &[("a", "0 0 100 20"), ("b", "110 0 227 20"), ("c", "347 0 453 20"), ("d", "110 30 690 5")]);
         check("<div style='display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));width:480px'><i id=a style='height:9px'></i><i id=b></i><i></i><i id=d style='height:9px'></i></div>", &[("a", "0 0 160 9"), ("b", "160 0 160 9"), ("d", "0 9 160 9")]);
         check("<div style='display:grid;grid-template:\"k k\" 30px \"n h\" 1fr / 200px 1fr;height:300px'><i id=h style='grid-area:h'></i><i id=k style='grid-area:k'></i><i id=n style='grid-area:n'></i></div>", &[("k", "0 0 800 30"), ("n", "0 30 200 270"), ("h", "200 30 600 270")]);
+        // Bilder blähen Zeilen nicht auf, wenn sie abgeschnitten werden oder sich über Anteile erstrecken.
+        check("<div style='display:grid;height:100px;grid-template:1fr 1fr / 50px 1fr;gap:10px'><i id=a style='grid-row:1/span 2'><img src=b.png style='height:300px'></i><i id=b style='overflow:hidden'><img src=b.png style='width:2000px;height:90px'></i><i id=c></i></div>", &[("a", "0 0 50 100"), ("b", "60 0 740 45"), ("c", "60 55 740 45")]);
         check("<div style='display:grid;place-items:center;height:100px'><i id=a style='width:10px;height:10px'></i></div>", &[("a", "395 45 10 10")]);
     }
 
@@ -2224,6 +2242,8 @@ mod tests {
     fn tables_and_lines() {
         check("<table cellspacing=0 cellpadding=0 width=400><tr><td id=a width=100>x<td id=b>y<tr><td id=c colspan=2 height=50>z</table>", &[("a", "0 0 100 20"), ("b", "100 0 300 20"), ("c", "0 20 400 50")]);
         check("<table style='border-spacing:0'><tr><td id=a rowspan=2 style='padding:0;height:60px;width:30px'><td id=b style='padding:0;height:10px;width:20px'><tr><td id=c style='padding:0'></table>", &[("a", "0 0 30 60"), ("b", "30 0 20 10"), ("c", "30 10 20 50")]);
+        // Zellen ohne Tabelle stehen trotzdem nebeneinander.
+        check("<div><p>x</p> <div id=a style='display:table-cell;width:50px;height:30px'></div> <div id=b style='display:table-cell;width:20px'></div> <div id=c>y</div></div>", &[("a", "0 40 50 30"), ("b", "50 40 20 30"), ("c", "0 70 800 20")]);
         // Zeilen sind 20 hoch, ein eingebetteter Kasten steht auf der Grundlinie.
         let l = lay("<div id=a style='width:100px'>eins zwei drei vier fünf sechs sieben acht</div><div id=b style='text-align:right'><span id=c>x</span></div><div id=d>a<br>b<br><br>c</div><div id=e style='white-space:nowrap;width:10px'>eins zwei drei</div><div id=f><span style='display:inline-block;width:10px;height:50px'></span>x</div>");
         assert_eq!((l["a"].as_str(), l["e"].as_str()), (format!("0 0 100 {}", l["a"].rsplit(' ').next().unwrap()).as_str(), l["e"].as_str()));

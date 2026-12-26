@@ -236,6 +236,7 @@ impl<'a> Builder<'a> {
             return self.done(id, new);
         }
         new.kids = children.clone();
+        let children = tabled(children, &style);
         // Ein Block mitten in einer Textauszeichnung macht sie selbst zum Block.
         let style = if style.display == Display::Inline && children.iter().any(|c| !c.is_inline() && c.in_flow()) { Rc::new(Style { display: Display::Block, ..(*style).clone() }) } else { style };
         let mut n = Node::new(Some(id), style, Kind::Box, children);
@@ -425,6 +426,36 @@ impl<'a> Builder<'a> {
         let get = |n: &str| self.dom.attr(id, n).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
         (get("colspan"), get("rowspan"))
     }
+}
+
+/// Zellen und Zeilen ohne Tabelle ringsum bekommen eine unsichtbare und stehen so nebeneinander.
+fn tabled(kids: Vec<Rc<Node>>, parent: &Style) -> Vec<Rc<Node>> {
+    let part = |n: &Node| matches!(n.style.display, Display::Rows | Display::Row | Display::Cell | Display::Caption) && n.in_flow();
+    if !matches!(parent.display, Display::Block | Display::Inline | Display::InlineBlock | Display::ListItem | Display::Cell | Display::Caption) || !kids.iter().any(|k| part(k)) {
+        return kids;
+    }
+    let mut out: Vec<Rc<Node>> = Vec::new();
+    let mut run: Vec<Rc<Node>> = Vec::new();
+    let close = |run: &mut Vec<Rc<Node>>, out: &mut Vec<Rc<Node>>| {
+        let at = run.iter().rposition(|n| part(n)).map_or(0, |i| i + 1);
+        let rest = run.split_off(at);
+        if !run.is_empty() {
+            run.retain(|k| !k.is_blank_text());
+            let display = if parent.display == Display::Inline { Display::InlineTable } else { Display::Table };
+            out.push(Rc::new(Node::new(None, Rc::new(Style { display, ..parent.child() }), Kind::Box, std::mem::take(run))));
+        }
+        out.extend(rest);
+    };
+    for k in kids {
+        if part(&k) || (!run.is_empty() && (k.is_blank_text() || !k.in_flow())) {
+            run.push(k);
+        } else {
+            close(&mut run, &mut out);
+            out.push(k);
+        }
+    }
+    close(&mut run, &mut out);
+    out
 }
 
 /// Elemente, die sich nicht aus ihrem Inhalt ergeben

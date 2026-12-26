@@ -396,7 +396,9 @@ impl Tab {
                 self.vm.run_module(&s.url);
             }
         } else if let Some(t) = &s.text {
+            self.vm.origin = if s.url.is_empty() { self.vm.web.url.to_string().into() } else { s.url.as_str().into() };
             web::run(&mut self.vm, Some(s.node), t);
+            self.vm.origin = "".into();
         }
         self.vm.run_jobs();
         if self.dom().attr(s.node, "src").is_some() {
@@ -641,9 +643,13 @@ impl Tab {
 
     /// Fällige Zeitgeber, Animationsschritt, neues Layout. `draw` sagt, ob gleich gezeichnet wird.
     pub fn tick(&mut self, draw: bool) {
-        self.vm.start(LIMIT);
         let now = self.vm.web.now();
         for _ in 0..500 {
+            // Zwischendurch soll auch gezeichnet werden.
+            if self.vm.web.now() - now > 100.0 {
+                break;
+            }
+            self.vm.start(LIMIT);
             let Some(i) = self.vm.web.timers.iter().enumerate().filter(|t| t.1.due <= now).min_by(|a, b| a.1.due.total_cmp(&b.1.due)).map(|t| t.0) else { break };
             let id = self.vm.web.timers[i].id;
             match self.vm.web.timers[i].every {
@@ -658,6 +664,7 @@ impl Tab {
                 self.vm.web.asks.push(Ask::Go { url, method: "GET".into(), body: Vec::new(), kind: String::new(), replace: true, new_tab: false });
             }
         }
+        self.vm.start(LIMIT);
         if draw {
             let stale = !self.vm.page.is_fresh();
             if self.vm.web.frames || stale {
