@@ -435,7 +435,7 @@ impl Layout<'_> {
                 Len::FitContent => fit(),
                 Len::Auto => match (s.ratio, known_h) {
                     (Some(r), Some(h)) => (h - ch) * r + cw,
-                    _ if sp.shrink || table => fit(),
+                    _ if sp.shrink || table || s.knob => fit(),
                     _ => avail,
                 },
                 l => out(l.resolve(sp.width), cw),
@@ -486,6 +486,8 @@ impl Layout<'_> {
             h = h.max(flow.h + ch);
         }
         frag.h = h;
+        let block = !matches!(s.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid);
+        let y0 = if s.knob && block { y0 + ((h - ch - flow.h) / 2.0).max(0.0) } else { y0 };
         for k in &mut flow.kids {
             k.x += x0;
             k.y += y0;

@@ -2286,6 +2286,11 @@ impl Shell {
         }
     }
 
+    /// Nur zur Fehlersuche im Prüfprogramm
+    pub fn eval(&self, src: &str) {
+        self.send(To::Eval(src.into()));
+    }
+
     // --- Für Prüfungen -----------------------------------------------------------------------
 
     pub fn state(&self) -> Value {

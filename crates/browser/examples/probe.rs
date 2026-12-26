@@ -74,6 +74,7 @@ fn main() {
             "down" => ui.pointer_at("down", two[0], two[1], 0, 0, 1),
             "up" => ui.pointer_at("up", two[0], two[1], 0, 0, 1),
             "wheel" => ui.wheel(two[0], two[1], 0.0, two[2], 0),
+            "js" => { ui.eval(r); run(&mut ui, &mut px, &mut clip, 100, false); }
             "clip" => println!("Ablage: {clip}"),
             "state" => println!("{}", ui.state()),
             "speed" => {

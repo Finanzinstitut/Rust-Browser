@@ -94,6 +94,8 @@ pub enum To {
     Paste(String),
     Copy { cut: bool },
     SelectAll,
+    /// Nur zur Fehlersuche
+    Eval(String),
     Fill { user: String, pass: String },
     Choose(Id, usize),
     Answer(u64, Result<Value, String>),
@@ -870,6 +872,12 @@ impl Worker {
                     }
                     self.tell(News::Copy(s));
                 }
+            }
+            To::Eval(src) => {
+                if let Some(t) = &mut self.tab {
+                    eprintln!("> {}", t.eval(&src).unwrap_or_default());
+                }
+                self.serve();
             }
             To::SelectAll => {
                 if let Some(t) = &mut self.tab {

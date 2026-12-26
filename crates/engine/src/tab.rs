@@ -545,6 +545,9 @@ impl Tab {
             }
             Job::Image(u) => {
                 let p = if r.error.is_none() { Picture::read(&r.body) } else { None };
+                if std::env::var_os("OXIDE_LOG").is_some() {
+                    eprintln!("Bild {} {} {:?} {u}", if p.is_some() { "gut" } else { "schlecht" }, r.body.len(), String::from_utf8_lossy(&r.body[..r.body.len().min(16)]));
+                }
                 self.vm.page.renewed.insert(u.clone());
                 self.vm.page.images.insert(u.clone(), p);
                 self.vm.page.change += 1;
@@ -664,6 +667,7 @@ impl Tab {
             self.layout();
             self.motion();
         }
+        self.dirty |= std::mem::take(&mut self.vm.page.touched);
         self.images();
         self.vm.gc();
     }

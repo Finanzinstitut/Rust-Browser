@@ -628,6 +628,11 @@ impl Vm {
         for p in self.stack.iter().rev().take(12) {
             let line = p.source.as_ref().map_or(0, |t| t.as_bytes()[..p.range.0.min(t.len())].iter().filter(|c| **c == b'\n').count() + 1);
             s.push_str(&format!("\n    at {} (Zeile {line}, Stelle {})", p.name.as_deref().unwrap_or("<anonymous>"), p.range.0));
+            // Bei der Fehlersuche gleich zeigen, was dort steht
+            if s.len() < 6000 && std::env::var_os("OXIDE_LOG").is_some() {
+                let t = p.source.as_ref().map_or("", |t| t.get(p.range.0..).unwrap_or(""));
+                s.push_str(&format!("    ⟦{}⟧", t.chars().take(700).collect::<String>().replace('\n', " ")));
+            }
         }
         s
     }

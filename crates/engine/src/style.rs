@@ -276,6 +276,8 @@ pub struct Style {
     pub align_items: Align,
     pub align_self: Align,
     pub align_content: Align,
+    /// Schaltfläche: Inhalt in der Mitte, nur so breit wie nötig
+    pub knob: bool,
     pub justify_content: Align,
     pub justify_items: Align,
     pub justify_self: Align,
@@ -386,6 +388,7 @@ impl Style {
             align_items: Align::Stretch,
             align_self: Align::Auto,
             align_content: Align::Stretch,
+            knob: false,
             justify_content: Align::Start,
             justify_items: Align::Stretch,
             justify_self: Align::Auto,
@@ -1644,7 +1647,7 @@ fn hints(dom: &Dom, id: Id) -> Vec<Decl> {
         }
         "input" => {
             let text = !matches!(attr("type").unwrap_or("text"), "submit" | "button" | "reset" | "checkbox" | "radio" | "image" | "range" | "file" | "color");
-            attr("size").filter(|_| text).and_then(|c| c.parse::<f32>().ok()).into_iter().for_each(|c| put("width", format!("{}px", c * 7.5 + 20.0)));
+            attr("size").filter(|_| text).and_then(|c| c.parse::<f32>().ok()).into_iter().for_each(|c| put("width", format!("calc({}em + 6px)", c * 0.55 + 0.95)));
         }
         _ => {}
     }

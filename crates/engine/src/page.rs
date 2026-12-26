@@ -84,13 +84,15 @@ pub struct Page {
     last: Option<Last>,
     /// Bilder, die seit dem letzten Zeichnen neu sind
     pub renewed: HashSet<String>,
+    /// Eine Zeichenfläche hat sich geändert; das Layout bleibt gültig.
+    pub touched: bool,
     cache: Cache,
 }
 
 impl Page {
     pub fn new(html: &str, width: f32, height: f32) -> Page {
         let env = Env { width, height, ..Env::default() };
-        Page { dom: crate::html::parse(html), env, scale: 1.0, scroll: Scroll::default(), images: HashMap::new(), sheets: HashMap::new(), extra: Vec::new(), styles: HashMap::new(), frag: None, cmds: Vec::new(), uses_hover: false, laid: None, change: 0, parsed: HashMap::new(), styler: None, areas: None, asked: HashSet::new(), motion: Motion::default(), last: None, renewed: HashSet::new(), cache: Cache::default() }
+        Page { dom: crate::html::parse(html), env, scale: 1.0, scroll: Scroll::default(), images: HashMap::new(), sheets: HashMap::new(), extra: Vec::new(), styles: HashMap::new(), frag: None, cmds: Vec::new(), uses_hover: false, laid: None, change: 0, parsed: HashMap::new(), styler: None, areas: None, asked: HashSet::new(), motion: Motion::default(), last: None, renewed: HashSet::new(), touched: false, cache: Cache::default() }
     }
 
     /// Alle Stylesheets in der Reihenfolge des Dokuments; Importe stehen vor dem Rest.

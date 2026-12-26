@@ -3,6 +3,7 @@
 pub mod bits;
 pub mod boxes;
 pub mod brotli;
+pub mod canvas;
 pub mod css;
 pub mod dom;
 pub mod font;

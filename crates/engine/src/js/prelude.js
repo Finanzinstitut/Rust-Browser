@@ -14,7 +14,7 @@
     toSpliced(...a) { const c = [...this]; c.splice(...a); return c; }, with(i, v) { const c = [...this]; c[i < 0 ? i + c.length : i] = v; return c; },
     toLocaleString() { return this.map(x => x == null ? "" : x.toLocaleString()).join(","); },
   });
-  Array.fromAsync = async (it, f) => { const o = []; for await (const x of it) o.push(f ? await f(x, o.length) : x); return o; };
+  Array.fromAsync = async (it, f) => { const o = []; for await (const x of it[Symbol.asyncIterator] || it[Symbol.iterator] ? it : Array.from(it)) o.push(f ? await f(x, o.length) : x); return o; };
   Object.groupBy = (it, f) => { const o = Object.create(null); let i = 0; for (const x of it) (o[f(x, i++)] ||= []).push(x); return o; };
   Map.groupBy = (it, f) => { const o = new Map; let i = 0; for (const x of it) { const k = f(x, i++); o.has(k) ? o.get(k).push(x) : o.set(k, [x]); } return o; };
   def(Set.prototype, {
@@ -148,7 +148,12 @@
     ListFormat: class ListFormat { constructor(l, o = {}) { this.l = loc(l); this.o = o; } format(x) { x = [...x]; const w = this.o.type === "disjunction" ? de(this.l) ? " oder " : " or " : de(this.l) ? " und " : " and "; return x.length < 2 ? x.join("") : x.slice(0, -1).join(", ") + w + x.at(-1); } },
     Segmenter: class Segmenter { segment(s) { return [...s].map((segment, index) => ({ segment, index, input: s, isWordLike: /\w/.test(segment) })); } },
     DisplayNames: class DisplayNames { of(c) { return c; } },
-    Locale: class Locale { constructor(l) { this.baseName = String(l); this.language = this.baseName.split("-")[0]; this.region = this.baseName.split("-")[1]; } toString() { return this.baseName; } },
+    Locale: class Locale {
+      constructor(l, o = {}) { const p = String(l).split("-u-")[0].split("-"), pick = r => p.slice(1).find(x => r.test(x)); this.language = o.language || p[0].toLowerCase(); this.script = o.script || pick(/^[a-z]{4}$/i); this.region = o.region || pick(/^([a-z]{2}|\d{3})$/i)?.toUpperCase(); for (const k of ["calendar", "hourCycle", "numberingSystem", "numeric", "collation"]) this[k] = o[k]; this.baseName = [this.language, this.script, this.region].filter(Boolean).join("-"); }
+      toString() { return this.baseName; } minimize() { return new Intl.Locale(this.language); }
+      maximize() { const l = this.language, s = { ja: "Jpan", zh: this.region === "TW" || this.region === "HK" ? "Hant" : "Hans", ko: "Kore", ru: "Cyrl", uk: "Cyrl", bg: "Cyrl", el: "Grek", ar: "Arab", fa: "Arab", ur: "Arab", he: "Hebr", hi: "Deva", th: "Thai" }[l] || "Latn", r = { en: "US", ja: "JP", zh: s === "Hant" ? "TW" : "CN", ko: "KR", uk: "UA", el: "GR", ar: "EG", fa: "IR", ur: "PK", he: "IL", hi: "IN", cs: "CZ", da: "DK", sv: "SE", pt: "BR" }[l] || l.toUpperCase(); return new Intl.Locale(l, { script: this.script || s, region: this.region || r }); }
+      get textInfo() { return this.getTextInfo(); } getTextInfo() { return { direction: ["ar", "fa", "he", "ur"].includes(this.language) ? "rtl" : "ltr" }; } getWeekInfo() { const us = this.region === "US"; return { firstDay: us ? 7 : 1, weekend: [6, 7], minimalDays: us ? 1 : 4 }; } get weekInfo() { return this.getWeekInfo(); }
+    },
     getCanonicalLocales: l => l === undefined ? [] : [].concat(l), supportedValuesOf: () => [],
   };
   for (const C of [NumberFormat, DateTimeFormat, RelativeTimeFormat, Intl.PluralRules, Intl.Collator, Intl.ListFormat]) C.supportedLocalesOf = l => [].concat(l);

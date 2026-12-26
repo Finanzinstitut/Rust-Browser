@@ -45,7 +45,7 @@ img, video { object-position: 50% 50% }
 svg { overflow: hidden }
 input, button, select, textarea { display: inline-block; font: 13.333px sans-serif; color: #000; text-align: start; text-transform: none; letter-spacing: normal; word-spacing: normal; line-height: normal; text-indent: 0; box-sizing: border-box; margin: 0 }
 input, textarea, select { background: #fff; border: 1px solid #767676; border-radius: 2px; padding: 1px 2px; cursor: text }
-input { width: 170px; white-space: pre; overflow: hidden }
+input { width: calc(11.95em + 6px); white-space: pre; overflow: hidden }
 textarea { white-space: pre-wrap; width: 180px; height: 42px; overflow: auto; font-family: monospace; padding: 2px }
 select { padding: 1px 20px 1px 4px; white-space: pre; cursor: default }
 option { display: block; white-space: pre }

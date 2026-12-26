@@ -205,6 +205,10 @@ impl<'a> Builder<'a> {
         };
         let text = |t: &str, style: &Style| Rc::new(Node::new(Some(id), Rc::new(Style { display: Display::Inline, ..style.child() }), Kind::Text(t.into()), Vec::new()));
         match dom.tag(id) {
+            "button" => {
+                style.knob = true;
+                None
+            }
             "img" => {
                 let url = dom.picture(id).unwrap_or("").to_string();
                 match (self.sizes)(&url) {

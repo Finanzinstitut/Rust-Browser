@@ -181,7 +181,7 @@ impl Web {
     }
 }
 
-fn node(vm: &Vm, v: &Val) -> Option<Id> {
+pub fn node(vm: &Vm, v: &Val) -> Option<Id> {
     if let Kind::Node(id) = vm.o(v.obj()?).kind { Some(id) } else { None }
 }
 
@@ -441,7 +441,7 @@ fn computed(s: &Style, name: &str, area: Option<(f32, f32)>) -> String {
     }
 }
 
-fn bytes(vm: &Vm, v: &Val) -> Option<Vec<u8>> {
+pub fn bytes(vm: &Vm, v: &Val) -> Option<Vec<u8>> {
     match &vm.o(v.obj()?).kind {
         Kind::Buffer(b) => Some(b.clone()),
         Kind::Typed { buf, sort, at, len } => match &vm.o(*buf).kind {
@@ -685,6 +685,7 @@ pub fn setup(vm: &mut Vm) {
         let l = l.into_iter().map(|(k, v)| strings(vm, vec![k, v])).collect();
         Ok(vm.array(l))
     });
+    def!("paint", |vm, a| crate::canvas::call(vm, &a.list));
     // Bilder aus `URL.createObjectURL` gehen direkt an die Seite.
     def!("blob", |vm, a| {
         let u = vm.string(&a[0])?;
@@ -995,7 +996,7 @@ pub fn setup(vm: &mut Vm) {
     let k = vm.names.key("%dom");
     let g = vm.global;
     vm.put_hidden(g, k, d.into());
-    for (n, s) in [("baum.js", include_str!("web/baum.js")), ("element.js", include_str!("web/element.js")), ("fenster.js", include_str!("web/fenster.js")), ("rest.js", include_str!("web/rest.js"))] {
+    for (n, s) in [("baum.js", include_str!("web/baum.js")), ("element.js", include_str!("web/element.js")), ("fenster.js", include_str!("web/fenster.js")), ("flaeche.js", include_str!("web/flaeche.js")), ("rest.js", include_str!("web/rest.js"))] {
         vm.eval_prelude(n, s);
     }
     // `web.js` hat sich alles geholt; Seiten sollen es nicht sehen.

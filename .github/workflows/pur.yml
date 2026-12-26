@@ -1,7 +1,7 @@
 name: Oxide Pur (eigene Engine)
 on:
   push:
-    paths: ["crates/browser/**", "crates/engine/**", "crates/core/**", "Cargo.lock", ".github/workflows/pur.yml", "tests/device/pur.ps1", "tests/device/seiten.sh", "tests/device/ppm.py"]
+    paths: ["crates/browser/**", "crates/engine/**", "crates/core/**", "Cargo.lock", ".github/workflows/pur.yml", "tests/device/pur.ps1", "tests/device/seiten.sh", "tests/device/ppm.py", "tests/device/abzug.py"]
   workflow_dispatch:
 permissions:
   contents: read
