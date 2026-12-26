@@ -690,6 +690,7 @@ pub fn setup(vm: &mut Vm) {
         let u = vm.string(&a[0])?;
         if let Some(b) = bytes(vm, &a[1]) {
             if let Some(p) = crate::page::Picture::read(&b) {
+                vm.page.renewed.insert(u.clone());
                 vm.page.images.insert(u, Some(p));
                 vm.page.change += 1;
             }

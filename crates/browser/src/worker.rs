@@ -360,6 +360,9 @@ impl Worker {
             self.drawn = Instant::now();
             if w > 0 && h > 0 {
                 t.paint(&mut self.spare);
+                if std::env::var_os("OXIDE_LOG").is_some() {
+                    eprintln!("gezeichnet in {:.1} ms, Takt {:.1} ms", self.drawn.elapsed().as_secs_f64() * 1000.0, now.elapsed().as_secs_f64() * 1000.0);
+                }
                 if let Ok(mut f) = self.front.lock() {
                     std::mem::swap(&mut *f, &mut self.spare);
                 }

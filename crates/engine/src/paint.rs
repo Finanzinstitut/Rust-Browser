@@ -483,16 +483,23 @@ pub struct Painter<'a> {
 /// Fertig verkleinerte Bilder, SVGs und weiche Schatten zwischen zwei Bildern.
 #[derive(Default)]
 pub struct Cache {
-    images: RefCell<HashMap<(usize, usize, usize), Rc<Pixmap>>>,
-    svgs: RefCell<HashMap<(Id, usize, usize, Color), Rc<Pixmap>>>,
+    /// Vorlage und Verkleinerung; die Vorlage bleibt hier am Leben, damit ihre Adresse eindeutig ist.
+    images: RefCell<HashMap<(usize, usize, usize), (Rc<Pixmap>, Rc<Pixmap>)>>,
+    svgs: RefCell<HashMap<(Id, usize, usize, Color, u64), Rc<Pixmap>>>,
     shadows: RefCell<HashMap<ShadowKey, Rc<Mask>>>,
 }
 
 impl Cache {
     /// Nach Änderungen am Dokument stimmen Bilder und SVGs vielleicht nicht mehr.
     pub fn clear(&self) {
-        self.images.borrow_mut().clear();
-        self.svgs.borrow_mut().clear();
+        let mut i = self.images.borrow_mut();
+        if i.len() > 200 {
+            i.clear();
+        }
+        let mut s = self.svgs.borrow_mut();
+        if s.len() > 500 {
+            s.clear();
+        }
     }
 }
 
@@ -500,13 +507,150 @@ fn fade(c: Color, o: f32) -> Color {
     Color(c.0, c.1, c.2, (f32::from(c.3) * o) as u8)
 }
 
+impl Cmd {
+    /// Der Bereich, den dieser Schritt höchstens berührt
+    fn extent(&self) -> Rect {
+        let s = &self.style;
+        let k = self.m.zoom();
+        let r = match &self.draw {
+            Draw::Box { canvas: true, .. } => return self.bound.rect,
+            Draw::Box { w, h, .. } => {
+                let far = s.shadow.iter().filter(|x| !x.inset).map(|x| x.blur * 2.0 + x.spread.abs() + x.x.abs().max(x.y.abs())).fold(s.outline.0 + s.outline.3.max(0.0), f32::max);
+                self.m.rect(&Rect::new(0.0, 0.0, *w, *h)).grow(far * k)
+            }
+            Draw::Text { w, h, .. } => {
+                let far = s.text_shadow.iter().map(|x| x.blur * 2.0 + x.x.abs().max(x.y.abs())).fold(0.0, f32::max);
+                self.m.rect(&Rect::new(0.0, 0.0, *w, *h)).grow((far + h.max(s.font_size) * 0.6) * k)
+            }
+            Draw::Bar { rect } => *rect,
+            _ => return Rect::default(),
+        };
+        r.grow(1.5).cut(&self.bound.rect)
+    }
+
+    fn uses(&self, new: &dyn Fn(&str) -> bool) -> bool {
+        let img = |i: &Image| matches!(i, Image::Url(u) if new(u));
+        matches!(&self.draw, Draw::Box { what: Some(What::Image(u)), .. } if new(u)) || matches!(&self.draw, Draw::Box { what: Some(What::Svg(id)), .. } if new(&format!("svg:{id}"))) || self.style.images.iter().any(img) || matches!(&self.draw, Draw::Text { back: Some(b), .. } if b.0.images.iter().any(img))
+    }
+
+    /// Zeichnet dieser Schritt dasselbe wie `o`, das inzwischen um `d` verschoben auf dem Bild liegt?
+    fn same(&self, o: &Cmd, d: (f32, f32), view: &Rect) -> bool {
+        let near = |a: &Matrix, b: &Matrix| (0..4).all(|i| a.0[i] == b.0[i]) && (a.0[4] - b.0[4] - d.0).abs() < 0.01 && (a.0[5] - b.0[5] - d.1).abs() < 0.01;
+        let still = d == (0.0, 0.0);
+        let look = Rc::ptr_eq(&self.style, &o.style) || self.style == o.style;
+        let place = match (&self.draw, &o.draw) {
+            (Draw::Push, Draw::Push) => return true,
+            (Draw::Pop(a), Draw::Pop(b)) => return a == b,
+            (Draw::Bar { rect: a }, Draw::Bar { rect: b }) => a == b && still,
+            (Draw::Box { canvas: true, h: a, .. }, Draw::Box { canvas: true, h: b, .. }) => return look && (self.style.images.is_empty() || still && a == b),
+            (Draw::Box { w, h, border, padding, what, .. }, Draw::Box { w: w2, h: h2, border: b2, padding: p2, what: t2, canvas: false }) => w == w2 && h == h2 && border == b2 && padding == p2 && what == t2 && near(&self.m, &o.m),
+            (Draw::Text { w, h, text, glyphs, base, back }, Draw::Text { w: w2, h: h2, text: t2, glyphs: g2, base: b2, back: k2 }) => {
+                let behind = match (back, k2) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => a.0 == b.0 && a.2 == b.2 && a.3 == b.3 && near(&a.1, &b.1),
+                    _ => false,
+                };
+                behind && w == w2 && h == h2 && base == b2 && near(&self.m, &o.m) && (Rc::ptr_eq(glyphs, g2) || text == t2)
+            }
+            _ => false,
+        };
+        if !place || !look {
+            return false;
+        }
+        if still && Rc::ptr_eq(&self.bound, &o.bound) {
+            return true;
+        }
+        // Am Fensterrand abgeschnittene Bereiche zählen gleich, solange im sichtbaren Rest nichts anders ist.
+        let (a, b) = (self.bound.rect, o.bound.rect.shift(d.0, d.1));
+        let edge = |x: f32, y: f32, end: f32, low: bool| (x - y).abs() < 0.01 || if low { x <= end && y <= end + d.0.abs().max(d.1.abs()) } else { x >= end && y >= end - d.0.abs().max(d.1.abs()) };
+        edge(a.x0, b.x0, view.x0, true) && edge(a.y0, b.y0, view.y0, true) && edge(a.x1, b.x1, view.x1, false) && edge(a.y1, b.y1, view.y1, false)
+            && self.bound.round.len() == o.bound.round.len()
+            && self.bound.round.iter().zip(&o.bound.round).all(|(a, b)| a.0 == b.0 && a.1 == b.1 && near(&a.2, &b.2))
+    }
+}
+
+/// Welche Bereiche neu gezeichnet werden müssen. Das alte Bild ist schon um `d` verschoben; `new` nennt Bilder, die sich geändert haben.
+pub fn damage(old: &[Cmd], cmds: &[Cmd], d: (f32, f32), view: &Rect, new: &dyn Fn(&str) -> bool) -> Vec<Rect> {
+    let mut out: Vec<Rect> = Vec::new();
+    let mut add = |r: Rect| {
+        let r = Rect { x0: r.x0.floor(), y0: r.y0.floor(), x1: r.x1.ceil(), y1: r.y1.ceil() }.cut(view);
+        if r.is_empty() {
+            return;
+        }
+        // Nahe Bereiche verschmelzen, damit es wenige bleiben
+        let size = |r: &Rect| r.w() * r.h();
+        let mut r = r;
+        while let Some(i) = out.iter().position(|o| size(&o.join(&r)) <= (size(o) + size(&r)) * 1.3) {
+            r = r.join(&out.swap_remove(i));
+        }
+        out.push(r);
+        if out.len() > 8 {
+            let all = out.drain(..).reduce(|a, b| a.join(&b));
+            out.extend(all);
+        }
+    };
+    if d.0 != 0.0 {
+        add(if d.0 > 0.0 { Rect { x1: view.x0 + d.0, ..*view } } else { Rect { x0: view.x1 + d.0, ..*view } });
+    }
+    if d.1 != 0.0 {
+        add(if d.1 > 0.0 { Rect { y1: view.y0 + d.1, ..*view } } else { Rect { y0: view.y1 + d.1, ..*view } });
+    }
+    let same = |a: &Cmd, b: &Cmd| a.same(b, d, view) && !a.uses(new);
+    let (mut from, mut tail) = (0, 0);
+    if old.len() != cmds.len() {
+        let n = old.len().min(cmds.len());
+        while from < n && same(&cmds[from], &old[from]) {
+            from += 1;
+        }
+        while tail < n - from && same(&cmds[cmds.len() - 1 - tail], &old[old.len() - 1 - tail]) {
+            tail += 1;
+        }
+        old[from..old.len() - tail].iter().for_each(|c| add(c.extent().shift(d.0, d.1)));
+        cmds[from..cmds.len() - tail].iter().for_each(|c| add(c.extent()));
+        // Eine Ebene, die nur zum Teil betroffen ist, ändert womöglich alles in ihr.
+        let part = |l: &[Cmd]| l.iter().any(|c| matches!(c.draw, Draw::Push | Draw::Pop(_)));
+        if part(&old[from..old.len() - tail]) || part(&cmds[from..cmds.len() - tail]) {
+            add(*view);
+        }
+        return out;
+    }
+    let mut group: Vec<usize> = Vec::new();
+    for (i, (a, b)) in cmds.iter().zip(old).enumerate() {
+        match a.draw {
+            Draw::Push => group.push(i),
+            Draw::Pop(_) => {
+                let start = group.pop().unwrap_or(0);
+                if !same(a, b) {
+                    for k in start..=i {
+                        add(cmds[k].extent());
+                        add(old[k].extent().shift(d.0, d.1));
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if !same(a, b) {
+            if matches!(a.draw, Draw::Push) || matches!(b.draw, Draw::Push | Draw::Pop(_)) {
+                add(*view);
+                return out;
+            }
+            add(a.extent());
+            add(b.extent().shift(d.0, d.1));
+        }
+    }
+    out
+}
+
 impl Painter<'_> {
-    pub fn paint(&self, cmds: &[Cmd], out: &mut Pixmap) {
-        let mut below: Vec<Pixmap> = Vec::new();
+    /// Zeichnet, was in `area` liegt.
+    pub fn paint(&self, cmds: &[Cmd], out: &mut Pixmap, area: &Rect) {
+        let area = area.cut(&out.area());
+        let mut below: Vec<(Pixmap, Rect)> = Vec::new();
         let mut clips: HashMap<*const Bound, Clip> = HashMap::new();
         for c in cmds {
             let clip = clips.entry(Rc::as_ptr(&c.bound)).or_insert_with(|| {
-                let rect = c.bound.rect.cut(&out.area());
+                let rect = c.bound.rect.cut(&area);
                 let round = c.bound.round.iter().map(|(r, k, m)| Rc::new(Mask::fill(&Path::rounded(r, k).apply(m), &rect, false)));
                 Clip { rect, masks: round.collect() }
             });
@@ -514,14 +658,16 @@ impl Painter<'_> {
             match &c.draw {
                 Draw::Push => {
                     let layer = Pixmap::new(out.width, out.height);
-                    below.push(std::mem::replace(out, layer));
+                    below.push((std::mem::replace(out, layer), Rect::default()));
                     continue;
                 }
                 Draw::Pop(o) => {
-                    if let Some(b) = below.pop() {
+                    if let Some((b, used)) = below.pop() {
                         let layer = std::mem::replace(out, b);
-                        let all = out.clip();
-                        out.blend(&layer, 0, 0, *o, &all);
+                        out.cover(&layer, *o, &Rect { x0: used.x0.floor(), y0: used.y0.floor(), x1: used.x1.ceil(), y1: used.y1.ceil() });
+                        if let Some(b) = below.last_mut() {
+                            b.1 = if b.1.is_empty() { used } else { b.1.join(&used) };
+                        }
                     }
                     continue;
                 }
@@ -529,6 +675,13 @@ impl Painter<'_> {
             }
             if clip.rect.is_empty() || !c.style.visible {
                 continue;
+            }
+            if let Some(b) = below.last_mut() {
+                let r = c.extent().cut(&area);
+                if r.is_empty() {
+                    continue;
+                }
+                b.1 = if b.1.is_empty() { r } else { b.1.join(&r) };
             }
             match &c.draw {
                 Draw::Bar { rect } => out.fill_path(&Path::rounded(rect, &[rect.w() / 2.0; 4]), clip, Color(120, 120, 130, 150)),
@@ -621,7 +774,7 @@ impl Painter<'_> {
                     return;
                 }
                 let color = s.color;
-                let key = (*id, pw, ph, color);
+                let key = (*id, pw, ph, color, self.print(*id, s));
                 let found = self.cache.svgs.borrow().get(&key).cloned();
                 let img = found.unwrap_or_else(|| {
                     let p = Rc::new(self.inline_svg(*id, pw, ph, s));
@@ -657,6 +810,25 @@ impl Painter<'_> {
             let p = Path::of(vec![vec![(x - 3.5, y - 2.0), (x, y + 2.0), (x + 3.5, y - 2.0)]]);
             out.fill_path(&p.stroke(1.5, true).apply(&c.m), clip, s.color);
         }
+    }
+
+    /// Fingerabdruck eines SVG im Dokument, um Änderungen darin zu bemerken
+    fn print(&self, id: Id, s: &Style) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        (&s.fill, &s.stroke).hash(&mut h);
+        for n in std::iter::once(id).chain(self.dom.descendants(id)) {
+            if let crate::dom::Kind::Element { tag, attrs, .. } = &self.dom.node(n).kind {
+                tag.hash(&mut h);
+                attrs.iter().for_each(|a| (&a.0, &a.1).hash(&mut h));
+            }
+        }
+        h.finish()
+    }
+
+    /// Fingerabdrücke aller sichtbaren SVGs
+    pub fn prints(&self, cmds: &[Cmd]) -> HashMap<Id, u64> {
+        cmds.iter().filter_map(|c| match &c.draw { Draw::Box { what: Some(What::Svg(id)), .. } => Some((*id, self.print(*id, &c.style))), _ => None }).collect()
     }
 
     /// SVG im Dokument: Farben aus den Regeln der Seite gelten auch hier.
@@ -740,14 +912,18 @@ impl Painter<'_> {
             return out.fill_path(&ring.apply(&c.m), clip, color(0));
         }
         // Einzelne Seiten treffen sich schräg in den Ecken.
-        let (o, i) = (full, &inner);
+        let o = full;
+        // Bei runden Ecken reichen die Seiten bis zur Mitte, denn der Ring ist dort breiter als die gerade Kante.
+        let t = if rounded { (full.w() / (b[1] + b[3]).max(0.01)).min(full.h() / (b[0] + b[2]).max(0.01)).max(1.0) } else { 1.0 };
+        let i = &Rect { x0: b[3] * t, y0: b[0] * t, x1: full.x1 - b[1] * t, y1: full.y1 - b[2] * t };
         let sides = [
             [(o.x0, o.y0), (o.x1, o.y0), (i.x1, i.y0), (i.x0, i.y0)],
             [(o.x1, o.y0), (o.x1, o.y1), (i.x1, i.y1), (i.x1, i.y0)],
             [(o.x1, o.y1), (o.x0, o.y1), (i.x0, i.y1), (i.x1, i.y1)],
             [(o.x0, o.y1), (o.x0, o.y0), (i.x0, i.y0), (i.x0, i.y1)],
         ];
-        let within = rounded.then(|| Rc::new(Mask::fill(&Path::rounded(full, round).apply(&c.m), &clip.rect, false)));
+        let ring = || Path::rounded(full, round).and(Path::rounded(&inner, &inside(round, b)).reversed());
+        let within = rounded.then(|| Rc::new(Mask::fill(&ring().apply(&c.m), &clip.rect, false)));
         let clip = &Clip { rect: clip.rect, masks: clip.masks.iter().cloned().chain(within).collect() };
         for (n, q) in sides.iter().enumerate().filter(|(n, _)| b[*n] > 0.0 && color(*n).3 > 0) {
             let flat = n % 2 == 0;
@@ -770,7 +946,7 @@ impl Painter<'_> {
                 continue;
             }
             let neighbours = b[(n + 1) % 4] > 0.0 && color((n + 1) % 4) != color(n) || b[(n + 3) % 4] > 0.0 && color((n + 3) % 4) != color(n);
-            if !neighbours && c.m.0[1] == 0.0 {
+            if !neighbours && !rounded && c.m.0[1] == 0.0 {
                 let r = [Rect::new(0.0, 0.0, full.x1, b[0]), Rect { x0: inner.x1, y0: 0.0, x1: full.x1, y1: full.y1 }, Rect { x0: 0.0, y0: inner.y1, x1: full.x1, y1: full.y1 }, Rect::new(0.0, 0.0, b[3], full.y1)][n];
                 // Feine Linien sind immer mindestens einen Bildpunkt breit.
                 let mut r = c.m.rect(&r);
@@ -857,14 +1033,14 @@ impl Painter<'_> {
         }
         let key = (Rc::as_ptr(img) as usize, w, h);
         if let Some(p) = self.cache.images.borrow().get(&key) {
-            return p.clone();
+            return p.1.clone();
         }
         let p = Rc::new(img.shrink(w.min(img.width), h.min(img.height)));
         let mut all = self.cache.images.borrow_mut();
         if all.len() > 400 {
             all.clear();
         }
-        all.insert(key, p.clone());
+        all.insert(key, (img.clone(), p.clone()));
         p
     }
 

@@ -177,7 +177,24 @@ pub enum Content {
 /// Seiten in der Reihenfolge oben, rechts, unten, links.
 pub type Sides<T> = [T; 4];
 
-#[derive(Clone, Debug)]
+/// Werte der Seite wie `--farbe`. Für den Vergleich zweier Stile zählen nur die fertigen Werte, nicht diese.
+#[derive(Clone, Debug, Default)]
+pub struct Vars(Rc<HashMap<String, String>>);
+
+impl PartialEq for Vars {
+    fn eq(&self, _: &Vars) -> bool {
+        true
+    }
+}
+
+impl std::ops::Deref for Vars {
+    type Target = HashMap<String, String>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Style {
     // Vererbt
     pub color: Color,
@@ -205,7 +222,7 @@ pub struct Style {
     pub border_spacing: (f32, f32),
     pub fill: Option<Rc<str>>,
     pub stroke: Option<Rc<str>>,
-    pub vars: Rc<HashMap<String, String>>,
+    pub vars: Vars,
     // Eigene
     pub display: Display,
     pub position: Position,
@@ -317,7 +334,7 @@ impl Style {
             border_spacing: (0.0, 0.0),
             fill: None,
             stroke: None,
-            vars: Rc::default(),
+            vars: Vars::default(),
             display: Display::Inline,
             position: Position::Static,
             inset: [Len::Auto, Len::Auto, Len::Auto, Len::Auto],
@@ -1446,7 +1463,7 @@ impl Styler {
     pub fn apply(&self, decls: &[&Decl], parent: &Style, root: f32, env: &Env) -> Style {
         let mut s = parent.child();
         if decls.iter().any(|d| d.name.starts_with("--")) {
-            let vars = Rc::make_mut(&mut s.vars);
+            let vars = Rc::make_mut(&mut s.vars.0);
             for d in decls.iter().filter(|d| d.name.starts_with("--")) {
                 match d.value.as_str() {
                     "initial" => drop(vars.remove(&d.name)),

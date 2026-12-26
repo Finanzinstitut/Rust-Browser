@@ -545,6 +545,7 @@ impl Tab {
             }
             Job::Image(u) => {
                 let p = if r.error.is_none() { Picture::read(&r.body) } else { None };
+                self.vm.page.renewed.insert(u.clone());
                 self.vm.page.images.insert(u.clone(), p);
                 self.vm.page.change += 1;
                 let l: Vec<Id> = self.dom().descendants(ROOT).filter(|n| self.dom().tag(*n) == "img" && self.dom().picture(*n) == Some(&u)).collect();
@@ -553,6 +554,7 @@ impl Tab {
             Job::Font { family, weight, italic } => {
                 if ok && self.vm.web.fonts.add_web(&family, weight, italic, r.body) {
                     self.vm.page.change += 1;
+                    self.vm.page.forget();
                 }
             }
             Job::Page(q) => {
@@ -1131,27 +1133,23 @@ impl Tab {
     pub fn paint(&mut self, out: &mut Pixmap) {
         let fonts = self.vm.web.fonts.clone();
         let p = &self.vm.page;
-        p.paint(&fonts, out);
-        let clip = out.clip();
         let blue = Color(110, 140, 255, 90);
+        let mut marks = Vec::new();
         if let Some((a, b)) = self.mark.filter(|m| m.0 != m.1) {
-            for r in paint::selected(&p.cmds, a, b).0 {
-                out.fill_rect(&r, &clip, blue);
-            }
+            marks.extend(paint::selected(&p.cmds, a, b).0.into_iter().map(|r| (r, blue)));
         }
         if let Some(c) = self.vm.web.caret {
             let full = self.full(c.node);
             if c.from != c.to {
-                for r in paint::marked(&p.cmds, c.node, &full, self.chars(c.node, c.from), self.chars(c.node, c.to)) {
-                    out.fill_rect(&r, &clip, blue);
-                }
+                marks.extend(paint::marked(&p.cmds, c.node, &full, self.chars(c.node, c.from), self.chars(c.node, c.to)).into_iter().map(|r| (r, blue)));
             } else if self.blink {
                 if let Some((r, color)) = paint::caret(&p.cmds, c.node, &full, self.chars(c.node, c.to)) {
                     let color = if full.len() == 1 { p.styles.get(&c.node).map_or(color, |s| s.color) } else { color };
-                    out.fill_rect(&Rect { x0: r.x0.round(), x1: r.x0.round() + (p.scale * 1.2).round().max(1.0), ..r }, &clip, color);
+                    marks.push((Rect { x0: r.x0.round(), x1: r.x0.round() + (p.scale * 1.2).round().max(1.0), ..r }, color));
                 }
             }
         }
+        self.vm.page.show(&fonts, marks, out);
         self.dirty = false;
     }
 
@@ -1288,6 +1286,26 @@ mod tests {
         t.tick(true);
         t.tick(true);
         assert_eq!(js(&mut t, "getComputedStyle(a).opacity+l.at(-1)"), "0fertig");
+        });
+    }
+
+    /// Nur Geändertes zu zeichnen muss dasselbe Bild ergeben wie alles neu zu zeichnen.
+    #[test]
+    fn partial_painting_matches_full_painting() {
+        on_stack(|| {
+            let mut t = open("<style>body{margin:0;background:#eef;font:14px serif}.k{margin:10px;padding:8px;border-radius:9px;background:#fff;box-shadow:0 4px 12px rgba(0,0,0,.4);transition:none}.k.an{background:linear-gradient(red,blue);transform:rotate(3deg)}#kopf{position:fixed;top:0;left:0;right:0;height:30px;background:rgba(0,80,0,.5)}#o{opacity:.5}#s{height:80px;overflow:auto;border-radius:12px;background:#dde}.t{height:50px;margin:5px;background:#a52}</style><div id=kopf>Kopf</div><div id=l></div><div id=s><div class=t></div><div class=t></div><div class=t></div></div><div id=o class=k><div class=k>innen</div></div><svg id=v width=40 height=40><circle id=c cx=20 cy=20 r=10 fill=red /></svg><div style='height:900px'></div><p>Ende</p><script>for(let i=0;i<9;i++)l.innerHTML+='<div class=k id=k'+i+'>Kasten '+i+'</div>'</script>", &[]);
+            let (mut a, mut b) = (Pixmap::new(400, 300), Pixmap::new(400, 300));
+            let steps = ["scrollTo(0,37)", "k1.className='k an'", "scrollTo(0,200)", "k3.textContent='neu'", "k4.remove()", "scrollTo(0,420)", "s.scrollTop=33", "o.style.opacity=.8", "o.firstChild.className='k an'", "c.setAttribute('fill','blue')", "scrollTo(0,380)", "o.insertAdjacentHTML('beforebegin','<div class=k>dazu</div>')", "o.style.opacity=1", "scrollTo(0,1200)", "scrollTo(0,0)", "kopf.style.height='60px'", "s.style.display='none'", "document.body.style.background='#fed'"];
+            for s in steps {
+                js(&mut t, s);
+                t.tick(true);
+                t.paint(&mut a);
+                let fonts = t.vm.web.fonts.clone();
+                t.vm.page.paint(&fonts, &mut b);
+                let n = a.data.iter().zip(&b.data).filter(|(x, y)| (0..4).any(|i| x[i].abs_diff(y[i]) > 1)).count();
+                let at = a.data.iter().zip(&b.data).position(|(x, y)| x != y).map(|i| (i % 400, i / 400));
+                assert_eq!(n, 0, "nach {s}, zuerst bei {at:?}");
+            }
         });
     }
 }

@@ -572,6 +572,37 @@ impl Pixmap {
         self.paint(&mask, clip, |px, py| layer.data[(py - y) as usize * layer.width + (px - x) as usize]);
     }
 
+    /// Legt eine gleich große Ebene in einem Ausschnitt darüber.
+    pub fn cover(&mut self, layer: &Pixmap, opacity: f32, area: &Rect) {
+        let r = area.cut(&self.area()).cut(&layer.area());
+        let o = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
+        for y in r.y0 as usize..r.y1 as usize {
+            let row = y * self.width + r.x0 as usize..y * self.width + r.x1 as usize;
+            let from = &layer.data[y * layer.width + r.x0 as usize..y * layer.width + r.x1 as usize];
+            for (d, s) in self.data[row].iter_mut().zip(from) {
+                if s[3] != 0 {
+                    let k = 255 - u32::from(s[3]) * o / 256;
+                    *d = std::array::from_fn(|i| (u32::from(s[i]) * o / 256 + div255(u32::from(d[i]) * k)).min(255) as u8);
+                }
+            }
+        }
+    }
+
+    /// Verschiebt den Inhalt; was frei wird, behält seine alten Farben.
+    pub fn slide(&mut self, dx: i32, dy: i32) {
+        let (w, h) = (self.width as i32, self.height as i32);
+        if dx.abs() >= w || dy.abs() >= h {
+            return;
+        }
+        let (from, to) = ((-dx).max(0) as usize, dx.max(0) as usize);
+        let n = (w - dx.abs()) as usize;
+        let mut row = |y: i32| {
+            let s = (y - dy) as usize * self.width + from;
+            self.data.copy_within(s..s + n, y as usize * self.width + to);
+        };
+        if dy > 0 { (dy..h).rev().for_each(&mut row) } else { (0..h + dy).for_each(&mut row) }
+    }
+
     /// Farbe an einer Stelle zwischen den Bildpunkten.
     pub fn sample(&self, x: f32, y: f32) -> [u8; 4] {
         let (x, y) = (x - 0.5, y - 0.5);

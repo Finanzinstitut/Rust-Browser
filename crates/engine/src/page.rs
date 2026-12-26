@@ -49,6 +49,16 @@ pub enum Need {
     Font { url: String, family: String, weight: u16, italic: bool },
 }
 
+/// Das zuletzt gezeichnete Bild und woraus es entstand
+struct Last {
+    image: Pixmap,
+    cmds: Vec<Cmd>,
+    scroll: (f32, f32),
+    scale: f32,
+    marks: Vec<(Rect, Color)>,
+    svgs: HashMap<Id, u64>,
+}
+
 pub struct Page {
     pub dom: Dom,
     pub env: Env,
@@ -71,13 +81,16 @@ pub struct Page {
     areas: Option<HashMap<Id, Area>>,
     asked: HashSet<Need>,
     pub motion: Motion,
+    last: Option<Last>,
+    /// Bilder, die seit dem letzten Zeichnen neu sind
+    pub renewed: HashSet<String>,
     cache: Cache,
 }
 
 impl Page {
     pub fn new(html: &str, width: f32, height: f32) -> Page {
         let env = Env { width, height, ..Env::default() };
-        Page { dom: crate::html::parse(html), env, scale: 1.0, scroll: Scroll::default(), images: HashMap::new(), sheets: HashMap::new(), extra: Vec::new(), styles: HashMap::new(), frag: None, cmds: Vec::new(), uses_hover: false, laid: None, change: 0, parsed: HashMap::new(), styler: None, areas: None, asked: HashSet::new(), motion: Motion::default(), cache: Cache::default() }
+        Page { dom: crate::html::parse(html), env, scale: 1.0, scroll: Scroll::default(), images: HashMap::new(), sheets: HashMap::new(), extra: Vec::new(), styles: HashMap::new(), frag: None, cmds: Vec::new(), uses_hover: false, laid: None, change: 0, parsed: HashMap::new(), styler: None, areas: None, asked: HashSet::new(), motion: Motion::default(), last: None, renewed: HashSet::new(), cache: Cache::default() }
     }
 
     /// Alle Stylesheets in der Reihenfolge des Dokuments; Importe stehen vor dem Rest.
@@ -296,10 +309,61 @@ impl Page {
         self.areas.as_ref()?.get(&id)
     }
 
+    /// Das ganze Bild von Grund auf
     pub fn paint(&self, fonts: &Fonts, out: &mut Pixmap) {
         out.data.fill([255; 4]);
         let image = |u: &str| self.images.get(u).and_then(|i| i.as_ref()).map(|i| i.pixels.clone());
-        Painter { fonts, dom: &self.dom, image: &image, cache: &self.cache }.paint(&self.cmds, out);
+        let all = out.area();
+        Painter { fonts, dom: &self.dom, image: &image, cache: &self.cache }.paint(&self.cmds, out, &all);
+    }
+
+    /// Bringt das Bild auf den neuesten Stand und zeichnet dabei nur, was sich geändert hat. `marks` liegen obenauf.
+    pub fn show(&mut self, fonts: &Fonts, marks: Vec<(Rect, Color)>, out: &mut Pixmap) {
+        let image = |u: &str| self.images.get(u).and_then(|i| i.as_ref()).map(|i| i.pixels.clone());
+        let painter = Painter { fonts, dom: &self.dom, image: &image, cache: &self.cache };
+        let view = out.area();
+        let svgs = painter.prints(&self.cmds);
+        let old = self.last.take().filter(|l| (l.image.width, l.image.height, l.scale) == (out.width, out.height, self.scale));
+        let d = |l: &Last| ((l.scroll.0 - self.scroll.page.0) * self.scale, (l.scroll.1 - self.scroll.page.1) * self.scale);
+        let whole = |v: f32| (v - v.round()).abs() < 0.01;
+        let (mut image, areas) = match old {
+            Some(mut l) if whole(d(&l).0) && whole(d(&l).1) && d(&l).0.abs() < view.w() && d(&l).1.abs() < view.h() => {
+                let d = (d(&l).0.round(), d(&l).1.round());
+                if d != (0.0, 0.0) {
+                    l.image.slide(d.0 as i32, d.1 as i32);
+                }
+                let new = |u: &str| self.renewed.contains(u) || u.strip_prefix("svg:").and_then(|i| i.parse::<Id>().ok()).is_some_and(|i| svgs.get(&i) != l.svgs.get(&i));
+                let mut areas = paint::damage(&l.cmds, &self.cmds, d, &view, &new);
+                if l.marks != marks || d != (0.0, 0.0) {
+                    let edge = |r: &Rect| Rect { x0: r.x0.floor() - 1.0, y0: r.y0.floor() - 1.0, x1: r.x1.ceil() + 1.0, y1: r.y1.ceil() + 1.0 }.cut(&view);
+                    areas.extend(l.marks.iter().map(|m| edge(&m.0.shift(d.0, d.1))).chain(marks.iter().map(|m| edge(&m.0))).filter(|r| !r.is_empty()).reduce(|a, b| a.join(&b)));
+                }
+                (l.image, areas)
+            }
+            Some(l) => (l.image, vec![view]),
+            None => (Pixmap::new(out.width, out.height), vec![view]),
+        };
+        // Überlappende Bereiche zweimal zu zeichnen kostet mehr als einer für alle.
+        let sum: f32 = areas.iter().map(|r| r.w() * r.h()).sum();
+        let areas = if sum > view.w() * view.h() * 0.8 { vec![view] } else { areas };
+        for r in &areas {
+            let clip = crate::raster::Clip { rect: *r, masks: Vec::new() };
+            for y in r.y0 as usize..r.y1 as usize {
+                image.data[y * out.width + r.x0 as usize..y * out.width + r.x1 as usize].fill([255; 4]);
+            }
+            painter.paint(&self.cmds, &mut image, r);
+            for (m, c) in &marks {
+                image.fill_rect(m, &clip, *c);
+            }
+        }
+        out.data.copy_from_slice(&image.data);
+        self.renewed.clear();
+        self.last = Some(Last { image, cmds: self.cmds.clone(), scroll: self.scroll.page, scale: self.scale, marks, svgs });
+    }
+
+    /// Vergisst das letzte Bild, etwa weil eine Schrift dazugekommen ist.
+    pub fn forget(&mut self) {
+        self.last = None;
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
