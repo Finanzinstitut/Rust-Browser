@@ -193,7 +193,10 @@ impl Tab {
         let mut t = Tab { vm, load: Loader::default(), next: 1 << 24, mark: None, marking: false, field: None, cursor: "default".into(), title: String::new(), dirty: true, blink: true, refresh: None };
         t.hide(css);
         if !script.is_empty() {
-            t.eval(script);
+            // Nicht `eval`: Das brächte die Seite voran, bevor ihre eigenen Skripte bekannt sind.
+            t.vm.start(LIMIT);
+            web::run(&mut t.vm, None, script);
+            t.vm.run_jobs();
         }
         let all: Vec<Id> = t.vm.page.dom.descendants(ROOT).filter(|n| t.vm.page.dom.tag(*n) == "script").collect();
         for n in all {
@@ -1254,6 +1257,16 @@ mod tests {
             t.tick(true);
             let mut out = Pixmap::new(400, 300);
             t.paint(&mut out);
+        });
+    }
+
+    /// Ein Skript des Werbeblockers darf die Skripte der Seite nicht verdrängen.
+    #[test]
+    fn filter_script_runs_before_the_page() {
+        on_stack(|| {
+            let html = "<script>var o=[typeof vorher,document.readyState]</script><script>o.push('zwei')</script>";
+            let mut t = Tab::with(Url::parse("https://a.test/").unwrap(), html, "", (400.0, 300.0), 1.0, false, Rc::new(Fonts::default()), Box::new(NoHost), "", "window.vorher=1;Promise.resolve().then(()=>{})");
+            assert_eq!(t.eval("o.join()").as_deref(), Some("number,loading,zwei"));
         });
     }
 
