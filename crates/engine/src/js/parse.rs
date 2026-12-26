@@ -527,7 +527,7 @@ impl<'a> Parser<'a> {
                 self.semi()?;
                 Ok(s)
             }
-            "let" if matches!(self.ahead()?.0, Tok::Id(ref n) if !matches!(&**n, "in" | "instanceof" | "of")) || matches!(self.ahead()?.0, Tok::Punct("[" | "{")) => {
+            "let" if matches!(self.ahead()?.0, Tok::Id(ref n) if !matches!(&**n, "in" | "instanceof")) || matches!(self.ahead()?.0, Tok::Punct("[" | "{")) => {
                 let s = self.var(true)?;
                 self.semi()?;
                 Ok(s)
@@ -673,7 +673,7 @@ impl<'a> Parser<'a> {
         self.next()?;
         let wait = self.eat_word("await")?;
         self.need("(")?;
-        let decl = self.word_is("var") || self.word_is("const") || self.word_is("let") && !matches!(self.ahead()?.0, Tok::Id(ref n) if matches!(&**n, "in" | "of")) && !matches!(self.ahead()?.0, Tok::Punct("=" | "." | ";" | ")"));
+        let decl = self.word_is("var") || self.word_is("const") || self.word_is("let") && !matches!(self.ahead()?.0, Tok::Id(ref n) if &**n == "in") && !matches!(self.ahead()?.0, Tok::Punct("=" | "." | ";" | ")"));
         let mut init = None;
         if decl {
             let s = self.var(false)?;
