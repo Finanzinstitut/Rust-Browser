@@ -152,14 +152,14 @@ pub fn line_height(s: &Style, fonts: &Fonts) -> f32 {
     match s.line_height {
         LineHeight::Px(p) => p,
         LineHeight::Times(t) => t * s.font_size,
-        LineHeight::Normal => fonts.pick(&s.font_family, s.font_weight, s.italic).first().map_or(1.2, |p| p.font.ascent + p.font.descent + p.font.gap) * s.font_size,
+        LineHeight::Normal => fonts.pick(&s.font_family, s.font_weight, s.italic).first().map_or(1.2 * s.font_size, |p| (p.font.ascent * s.font_size).round() + (p.font.descent * s.font_size).round() + p.font.gap * s.font_size),
     }
 }
 
 /// Ober- und Unterlänge der Zeile inklusive Zeilenabstand, dazu die reine Oberlänge.
 fn metrics(s: &Style, fonts: &Fonts) -> (f32, f32, f32, f32) {
     let (a, d) = fonts.pick(&s.font_family, s.font_weight, s.italic).first().map_or((0.8, 0.2), |p| (p.font.ascent, p.font.descent));
-    let (a, d) = (a * s.font_size, d * s.font_size);
+    let (a, d) = ((a * s.font_size).round(), (d * s.font_size).round());
     let half = (line_height(s, fonts) - a - d) / 2.0;
     (a + half, d + half, a, d)
 }
@@ -1536,6 +1536,22 @@ impl Table {
             }
             let n = if c.style.display == Display::Cell { c.clone() } else { Rc::new(Node::new(None, Rc::new(Style { display: Display::Cell, ..r.style.child() }), Kind::Box, vec![c.clone()])) };
             let (w, h) = c.span;
+            // Gemeinsame Linien gehören der Zelle darüber und links davon.
+            let cs = &n.style;
+            let n = if r.style.border_collapse && (x > 0 && cs.border(1) > 0.0 || y > 0 && cs.border(2) > 0.0) {
+                let mut s = (**cs).clone();
+                if x > 0 && cs.border(1) > 0.0 {
+                    s.border_width[3] = 0.0;
+                }
+                if y > 0 && cs.border(2) > 0.0 {
+                    s.border_width[0] = 0.0;
+                }
+                let mut new = Node::new(n.id, Rc::new(s), n.kind.clone(), n.children.clone());
+                new.span = n.span;
+                Rc::new(new)
+            } else {
+                n
+            };
             for row in y..y + h {
                 if taken.len() <= row {
                     taken.resize(row + 1, Vec::new());
@@ -1920,6 +1936,11 @@ impl<'n> Lines<'_, 'n> {
         f.first = Some(a);
         if let Some(o) = self.open.last() {
             (f.x, f.y) = o.offset;
+        }
+        if let Some(o) = self.open.iter().rev().find(|o| o.node.style.bg_text && !o.node.style.images.is_empty()) {
+            // Der Verlauf einer Auszeichnung füllt ihre Buchstaben.
+            let b = &o.node.style;
+            f.style = Rc::new(Style { bg_text: true, images: b.images.clone(), bg_size: b.bg_size.clone(), ..(*n.style).clone() });
         }
         Piece { x: self.x, w: 0.0, up, down, shift: self.shift(), edge: None, space: 0.0, frag: f, text: String::new(), glyphs: Vec::new() }
     }

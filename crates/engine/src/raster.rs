@@ -104,6 +104,36 @@ impl Matrix {
     }
 }
 
+/// Halbmesser der Ecken, waagerecht und senkrecht: oben links, oben rechts, unten rechts, unten links.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Round {
+    pub x: [f32; 4],
+    pub y: [f32; 4],
+}
+
+impl Round {
+    pub fn is_none(&self) -> bool {
+        self.x.iter().zip(&self.y).all(|(x, y)| *x <= 0.0 || *y <= 0.0)
+    }
+    /// Verändert runde Ecken um `by(Ecke)`; eckige bleiben eckig.
+    pub fn grow(&self, by: impl Fn(usize) -> (f32, f32)) -> Round {
+        let f = |i: usize, v: f32, d: f32| if self.x[i] > 0.0 && self.y[i] > 0.0 { (v + d).max(0.0) } else { 0.0 };
+        Round { x: std::array::from_fn(|i| f(i, self.x[i], by(i).0)), y: std::array::from_fn(|i| f(i, self.y[i], by(i).1)) }
+    }
+}
+
+impl From<&[f32; 4]> for Round {
+    fn from(r: &[f32; 4]) -> Round {
+        Round { x: *r, y: *r }
+    }
+}
+
+impl From<&Round> for Round {
+    fn from(r: &Round) -> Round {
+        *r
+    }
+}
+
 /// Geschlossene Linienzüge; Kurven sind schon in Strecken zerlegt.
 #[derive(Clone, Debug, Default)]
 pub struct Path {
@@ -153,27 +183,27 @@ impl Path {
     pub fn rect(r: &Rect) -> Path {
         Path { lines: vec![vec![(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]] }
     }
-    /// Rechteck mit runden Ecken: oben links, oben rechts, unten rechts, unten links.
-    pub fn rounded(r: &Rect, radius: &[f32; 4]) -> Path {
-        if radius.iter().all(|r| *r <= 0.0) {
+    pub fn rounded(r: &Rect, round: impl Into<Round>) -> Path {
+        let round: Round = round.into();
+        if round.is_none() {
             return Path::rect(r);
         }
-        // Zu große Radien schrumpfen gemeinsam.
-        let fit = |a: f32, b: f32, len: f32| if a + b > len { len / (a + b) } else { 1.0 };
-        let [a, b, c, d] = *radius;
-        let f = fit(a, b, r.w()).min(fit(d, c, r.w())).min(fit(a, d, r.h())).min(fit(b, c, r.h())).max(0.0);
-        let [a, b, c, d] = [a * f, b * f, c * f, d * f];
+        // Zu große Halbmesser schrumpfen gemeinsam.
+        let fit = |a: f32, b: f32, len: f32| if a + b > len { (len / (a + b)).max(0.0) } else { 1.0 };
+        let ([a, b, c, d], [e, f, g, h]) = (round.x, round.y);
+        let k = fit(a, b, r.w()).min(fit(d, c, r.w())).min(fit(e, h, r.h())).min(fit(f, g, r.h()));
+        let ([a, b, c, d], [e, f, g, h]) = (round.x.map(|v| v * k), round.y.map(|v| v * k));
         const K: f32 = 0.447_715;
         let mut p = Path::default();
         p.move_to(r.x0 + a, r.y0);
         p.line_to(r.x1 - b, r.y0);
-        p.cubic_to(r.x1 - b * K, r.y0, r.x1, r.y0 + b * K, r.x1, r.y0 + b);
-        p.line_to(r.x1, r.y1 - c);
-        p.cubic_to(r.x1, r.y1 - c * K, r.x1 - c * K, r.y1, r.x1 - c, r.y1);
+        p.cubic_to(r.x1 - b * K, r.y0, r.x1, r.y0 + f * K, r.x1, r.y0 + f);
+        p.line_to(r.x1, r.y1 - g);
+        p.cubic_to(r.x1, r.y1 - g * K, r.x1 - c * K, r.y1, r.x1 - c, r.y1);
         p.line_to(r.x0 + d, r.y1);
-        p.cubic_to(r.x0 + d * K, r.y1, r.x0, r.y1 - d * K, r.x0, r.y1 - d);
-        p.line_to(r.x0, r.y0 + a);
-        p.cubic_to(r.x0, r.y0 + a * K, r.x0 + a * K, r.y0, r.x0 + a, r.y0);
+        p.cubic_to(r.x0 + d * K, r.y1, r.x0, r.y1 - h * K, r.x0, r.y1 - h);
+        p.line_to(r.x0, r.y0 + e);
+        p.cubic_to(r.x0, r.y0 + e * K, r.x0 + a * K, r.y0, r.x0 + a, r.y0);
         p
     }
     /// Dreht die Laufrichtung um; innen in einem anderen Pfad ergibt das ein Loch.

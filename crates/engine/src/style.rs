@@ -404,6 +404,9 @@ impl Style {
             fill: self.fill.clone(),
             stroke: self.stroke.clone(),
             vars: self.vars.clone(),
+            underline: self.underline,
+            strike: self.strike,
+            decoration_color: self.decoration_color.or((self.underline || self.strike).then_some(self.color)),
             ..Style::initial()
         }
     }
@@ -1413,6 +1416,15 @@ impl Styler {
         }
         for (n, v) in longs.iter().filter(|l| !matches!(l.0.as_str(), "font-size" | "color")) {
             s.set(n, v, &u, parent);
+        }
+        // Unterstreichungen reichen nicht in eigenständige Kästen hinein.
+        let own = matches!(s.display, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable) || s.is_out_of_flow() || s.float != Side::None;
+        if longs.iter().any(|l| l.0 == "text-decoration-line") {
+            if !longs.iter().any(|l| l.0 == "text-decoration-color") {
+                s.decoration_color = None;
+            }
+        } else if own {
+            (s.underline, s.strike) = (false, false);
         }
         // Wer aus dem Fluss genommen ist, steht für sich.
         if s.is_out_of_flow() || s.float != Side::None {

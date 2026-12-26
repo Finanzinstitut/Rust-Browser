@@ -4,8 +4,8 @@ use crate::boxes::What;
 use crate::dom::{Dom, Id};
 use crate::font::{outline, Fonts, Glyph};
 use crate::layout::{Frag, Out};
-use crate::raster::{premultiply, Clip, Mask, Matrix, Path, Pixmap, Rect};
-use crate::style::{BgSize, Fit, Image, Line, Move, Overflow, Position, Shadow, Style};
+use crate::raster::{premultiply, Clip, Mask, Matrix, Path, Pixmap, Rect, Round};
+use crate::style::{BgSize, Display, Fit, Image, Line, Move, Overflow, Position, Shadow, Style};
 use crate::svg;
 use crate::value::{Color, Len};
 use std::cell::RefCell;
@@ -22,7 +22,7 @@ pub struct Scroll {
 #[derive(Clone, Debug)]
 struct Bound {
     rect: Rect,
-    round: Vec<(Rect, [f32; 4], Matrix)>,
+    round: Vec<(Rect, Round, Matrix)>,
 }
 
 #[derive(Clone)]
@@ -57,6 +57,8 @@ struct Walk<'a> {
     out: Vec<Cmd>,
     scroll: &'a Scroll,
     view: Rect,
+    /// Sein Hintergrund liegt schon auf der ganzen Seite.
+    done: Option<Id>,
 }
 
 #[derive(Clone)]
@@ -75,7 +77,7 @@ struct Place {
 pub fn plan(page: &Frag, scroll: &Scroll, view: (f32, f32), scale: f32) -> Vec<Cmd> {
     let area = Rect::new(0.0, 0.0, view.0 * scale, view.1 * scale);
     let bound = Rc::new(Bound { rect: area, round: Vec::new() });
-    let mut w = Walk { out: Vec::new(), scroll, view: area };
+    let mut w = Walk { out: Vec::new(), scroll, view: area, done: None };
     let m = Matrix::scale(scale, scale);
     // Der Hintergrund von `html` oder `body` füllt die ganze Seite.
     let mut back = page.children.first();
@@ -83,6 +85,7 @@ pub fn plan(page: &Frag, scroll: &Scroll, view: (f32, f32), scale: f32) -> Vec<C
         back = html.children.iter().find(|c| c.style.background.3 > 0 || !c.style.images.is_empty()).or(back);
     }
     if let Some(b) = back {
+        w.done = b.node;
         w.out.push(Cmd { node: None, style: b.style.clone(), m, bound: bound.clone(), draw: Draw::Box { w: view.0, h: view.1.max(page.h - scroll.page.1), border: [0.0; 4], padding: [0.0; 4], what: None, canvas: true } });
     }
     let p = Place { m: m.then(&Matrix::shift(-scroll.page.0, -scroll.page.1)), bound: bound.clone(), outer: bound, back: None, port: (0.0, view.1 * scale), end: f32::MAX };
@@ -110,8 +113,13 @@ fn local(s: &Style, w: f32, h: f32) -> Matrix {
     m.then(&back)
 }
 
-fn radii(s: &Style, w: f32, h: f32) -> [f32; 4] {
-    std::array::from_fn(|i| s.radius[i].resolve(w.min(h)).max(0.0))
+fn radii(s: &Style, w: f32, h: f32) -> Round {
+    Round { x: std::array::from_fn(|i| s.radius[i].resolve(w).max(0.0)), y: std::array::from_fn(|i| s.radius[i].resolve(h).max(0.0)) }
+}
+
+/// Innere Ecken: um die Dicke der angrenzenden Ränder kleiner.
+fn inside(round: &Round, b: &[f32; 4]) -> Round {
+    round.grow(|i| (-b[if i == 0 || i == 3 { 3 } else { 1 }], -b[if i < 2 { 0 } else { 2 }]))
 }
 
 /// Eigene Ebene: Alles darin bleibt beim Stapeln zusammen.
@@ -209,11 +217,16 @@ impl Walk<'_> {
     /// Hintergrund, Rand und eigener Inhalt.
     fn own(&mut self, f: &Frag, p: &Place) {
         match &f.what {
-            Out::Text { text, glyphs, base } => self.push(f, p, Draw::Text { w: f.w, h: f.h, text: text.clone(), glyphs: glyphs.clone(), base: *base, back: p.back.clone() }),
+            Out::Text { text, glyphs, base } => self.push(f, p, Draw::Text { w: f.w, h: f.h, text: text.clone(), glyphs: glyphs.clone(), base: *base, back: if f.style.bg_text { Some(Rc::new((f.style.clone(), p.m, f.w, f.h))) } else { p.back.clone() } }),
             Out::Later(_) => {}
             what => {
                 let what = if let Out::Replaced(w) = what { Some(w.clone()) } else { None };
                 self.push(f, p, Draw::Box { w: f.w, h: f.h, border: f.border, padding: f.padding, what, canvas: false });
+                if f.node.is_some() && f.node == self.done {
+                    if let Some(c) = self.out.last_mut() {
+                        c.style = Rc::new(Style { background: Color::CLEAR, images: Vec::new(), ..(*f.style).clone() });
+                    }
+                }
             }
         }
     }
@@ -235,8 +248,8 @@ impl Walk<'_> {
         let mut bound = (*p.bound).clone();
         bound.rect = bound.rect.cut(&p.m.rect(&r));
         let round = radii(s, f.w, f.h);
-        if round.iter().any(|r| *r > 0.0) || !(p.m.0[1] == 0.0 && p.m.0[2] == 0.0) {
-            bound.round.push((r, std::array::from_fn(|i| (round[i] - b[if i < 2 { 0 } else { 2 }]).max(0.0)), p.m));
+        if !round.is_none() || !(p.m.0[1] == 0.0 && p.m.0[2] == 0.0) {
+            bound.round.push((r, inside(&round, b), p.m));
         }
         q.bound = Rc::new(bound);
         if s.is_positioned() || !s.transform.is_empty() {
@@ -324,7 +337,7 @@ pub fn char_rect(c: &Cmd, from: usize, to: usize) -> Option<Rect> {
     Some(c.m.rect(&Rect { x0: x(from), y0: 0.0, x1: x(to), y1: *h }))
 }
 
-type ShadowKey = (u32, u32, [u32; 4], u32);
+type ShadowKey = (u32, u32, [[u32; 4]; 2], u32);
 
 pub struct Painter<'a> {
     pub fonts: &'a Fonts,
@@ -406,7 +419,7 @@ impl Painter<'_> {
         }
         let full = Rect::new(0.0, 0.0, w, h);
         let round = radii(s, w, h);
-        let plain = round.iter().all(|r| *r == 0.0) && c.m.0[1] == 0.0 && c.m.0[2] == 0.0;
+        let plain = round.is_none() && c.m.0[1] == 0.0 && c.m.0[2] == 0.0;
         for x in s.shadow.iter().rev().filter(|x| !x.inset && !canvas) {
             self.shadow(out, c, clip, &full, &round, x);
         }
@@ -441,7 +454,7 @@ impl Painter<'_> {
         self.border(out, c, clip, &full, &round, border);
         if s.outline.1 != Line::None && s.outline.0 > 0.0 {
             let (a, b) = (full.grow(s.outline.3 + s.outline.0), full.grow(s.outline.3));
-            let grown = |by: f32| round.map(|r| if r > 0.0 { r + by } else { 0.0 });
+            let grown = |by: f32| round.grow(|_| (by, by));
             let ring = Path::rounded(&a, &grown(s.outline.3 + s.outline.0)).and(Path::rounded(&b, &grown(s.outline.3)).reversed());
             out.fill_path(&ring.apply(&c.m), clip, s.outline.2.unwrap_or(s.color));
         }
@@ -464,7 +477,7 @@ impl Painter<'_> {
                     }
                 };
                 let at = Rect::new(inner.x0 + s.object_position.0.resolve(inner.w() - dw), inner.y0 + s.object_position.1.resolve(inner.h() - dh), dw, dh);
-                let small = std::array::from_fn(|i| (round[i] - border[if i < 2 { 0 } else { 2 }].max(padding[0])).max(0.0));
+                let small = inside(&round, &std::array::from_fn(|i| border[i] + padding[i]));
                 self.picture(out, &c.m, clip, &img, &at, &Path::rounded(&inner.cut(&at), &small));
             }
             Some(What::Svg(id)) => {
@@ -505,7 +518,7 @@ impl Painter<'_> {
             _ => {}
         }
         // Der kleine Pfeil an Auswahlfeldern
-        if c.node.is_some_and(|n| self.dom.tag(n) == "select" && what.is_none()) && w > 24.0 && s.images.is_empty() {
+        if c.node.is_some_and(|n| self.dom.tag(n) == "select" && what.is_none()) && matches!(s.display, Display::Flex | Display::InlineFlex) && w > 24.0 && s.images.is_empty() {
             let (x, y) = (w - 14.0, h / 2.0);
             let p = Path { lines: vec![vec![(x - 3.5, y - 2.0), (x, y + 2.0), (x + 3.5, y - 2.0)]] };
             out.fill_path(&p.stroke(1.5, true).apply(&c.m), clip, s.color);
@@ -535,7 +548,7 @@ impl Painter<'_> {
         svg::render(&own, copy, w, h, s.color)
     }
 
-    fn shadow(&self, out: &mut Pixmap, c: &Cmd, clip: &Clip, full: &Rect, round: &[f32; 4], x: &Shadow) {
+    fn shadow(&self, out: &mut Pixmap, c: &Cmd, clip: &Clip, full: &Rect, round: &Round, x: &Shadow) {
         let color = x.color.unwrap_or(c.style.color);
         if color.3 == 0 {
             return;
@@ -544,7 +557,7 @@ impl Painter<'_> {
         if r.is_empty() {
             return;
         }
-        let k = round.map(|v| if v > 0.0 { (v + x.spread).max(0.0) } else { 0.0 });
+        let k = round.grow(|_| (x.spread, x.spread));
         let moved = c.m.then(&Matrix::shift(x.x, x.y));
         let zoom = c.m.zoom();
         // Unter dem Kasten selbst ist kein Schatten; das zählt bei durchsichtigen Kästen.
@@ -553,10 +566,10 @@ impl Painter<'_> {
         let origin = moved.at(r.x0, r.y0);
         let straight = c.m.0[1] == 0.0 && c.m.0[2] == 0.0;
         let mask = if x.blur > 0.0 && straight && r.w() * zoom < 3000.0 && r.h() * zoom < 3000.0 {
-            let key = ((r.w() * zoom).to_bits(), (r.h() * zoom).to_bits(), k.map(|k| (k * zoom).to_bits()), (x.blur * zoom).to_bits());
+            let key = ((r.w() * zoom).to_bits(), (r.h() * zoom).to_bits(), [k.x, k.y].map(|k| k.map(|k| (k * zoom).to_bits())), (x.blur * zoom).to_bits());
             let found = self.cache.shadows.borrow().get(&key).cloned();
             let m = found.unwrap_or_else(|| {
-                let p = Path::rounded(&Rect::new(0.0, 0.0, r.w() * zoom, r.h() * zoom), &k.map(|k| k * zoom));
+                let p = Path::rounded(&Rect::new(0.0, 0.0, r.w() * zoom, r.h() * zoom), &Round { x: k.x.map(|k| k * zoom), y: k.y.map(|k| k * zoom) });
                 let m = Rc::new(Mask::fill(&p, &Rect::new(0.0, 0.0, 4000.0, 4000.0), false).blur(x.blur * zoom / 2.0));
                 let mut all = self.cache.shadows.borrow_mut();
                 if all.len() > 200 {
@@ -578,7 +591,7 @@ impl Painter<'_> {
         });
     }
 
-    fn border(&self, out: &mut Pixmap, c: &Cmd, clip: &Clip, full: &Rect, round: &[f32; 4], b: &[f32; 4]) {
+    fn border(&self, out: &mut Pixmap, c: &Cmd, clip: &Clip, full: &Rect, round: &Round, b: &[f32; 4]) {
         let s = &c.style;
         if b.iter().all(|b| *b <= 0.0) {
             return;
@@ -587,10 +600,9 @@ impl Painter<'_> {
         let inner = Rect { x0: b[3], y0: b[0], x1: full.x1 - b[1], y1: full.y1 - b[2] };
         let same = (1..4).all(|i| color(i) == color(0) && s.border_style[i] == s.border_style[0] || b[i] == 0.0) && b[0] > 0.0;
         let solid = |l: Line| matches!(l, Line::Solid | Line::Double);
-        let rounded = round.iter().any(|r| *r > 0.0);
+        let rounded = !round.is_none();
         if same && solid(s.border_style[0]) && (rounded || c.m.0[1] != 0.0) {
-            let k = [(round[0] - b[0].max(b[3])).max(0.0), (round[1] - b[0].max(b[1])).max(0.0), (round[2] - b[2].max(b[1])).max(0.0), (round[3] - b[2].max(b[3])).max(0.0)];
-            let ring = Path::rounded(full, round).and(Path::rounded(&inner, &k).reversed());
+            let ring = Path::rounded(full, round).and(Path::rounded(&inner, &inside(round, b)).reversed());
             return out.fill_path(&ring.apply(&c.m), clip, color(0));
         }
         // Einzelne Seiten treffen sich schräg in den Ecken.

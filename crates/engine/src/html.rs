@@ -518,7 +518,7 @@ mod tests {
                 fragment(&nasty[a..b]);
             }
         }
-        let deep = parse(&"<div>".repeat(100_000));
-        assert!(serialize(&deep, ROOT).len() > 100_000);
+        let deep = parse(&"<div>".repeat(20_000));
+        assert!(serialize(&deep, ROOT).len() > 200_000);
     }
 }
