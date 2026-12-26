@@ -1,0 +1,94 @@
+//! Übernimmt einmalig die Anmeldungen aus dem bisherigen Oxide (WebView2), damit sich niemand neu anmelden muss.
+//! Das alte Profil wird nur gelesen.
+
+use crate::jar::Cookie;
+use std::fs;
+use std::path::Path;
+
+/// `None`, wenn das Profil gerade gesperrt ist und es später noch einmal versucht werden soll.
+pub fn migrate(profile: &Path) -> Option<Vec<Cookie>> {
+    let root = profile.join("EBWebView");
+    let state = root.join("Local State");
+    if !state.exists() {
+        return Some(Vec::new());
+    }
+    let key = master_key(&state)?;
+    let copy = std::env::temp_dir().join(format!("oxide-pur-cookies-{}", std::process::id()));
+    fs::copy(root.join("Default").join("Network").join("Cookies"), &copy).ok()?;
+    let rows = read(&copy, &key);
+    let _ = fs::remove_file(&copy);
+    rows.ok()
+}
+
+fn read(db: &Path, key: &[u8]) -> rusqlite::Result<Vec<Cookie>> {
+    let db = rusqlite::Connection::open(db)?;
+    // Ab Schema 24 steht vor dem Wert der Hash der Domain.
+    let schema: i64 = db.query_row("select value from meta where key='version'", [], |r| r.get::<_, String>(0)).ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut q = db.prepare("select host_key,name,encrypted_value,path,expires_utc,is_secure,is_httponly,samesite,value from cookies where has_expires=1")?;
+    let rows = q.query_map([], |r| {
+        let sealed: Vec<u8> = r.get(2)?;
+        let value = if sealed.is_empty() { Some(r.get::<_, String>(8)?) } else { open(&sealed, key, schema >= 24) };
+        let host: String = r.get(0).unwrap_or_default();
+        Ok(value.map(|value| Cookie {
+            name: r.get(1).unwrap_or_default(),
+            value,
+            only: !host.starts_with('.'),
+            domain: host.trim_start_matches('.').into(),
+            path: r.get(3).unwrap_or_else(|_| "/".into()),
+            // Mikrosekunden seit 1601
+            expires: Some(r.get::<_, i64>(4).unwrap_or_default() / 1_000_000 - 11_644_473_600),
+            secure: r.get(5).unwrap_or_default(),
+            http_only: r.get(6).unwrap_or_default(),
+            site: match r.get::<_, i64>(7).unwrap_or(-1) { 0 => 0, 2 => 2, _ => 1 },
+        }))
+    })?;
+    Ok(rows.filter_map(|r| r.ok().flatten()).collect())
+}
+
+/// AES-256-GCM, wie Chromium es unter Windows ablegt: `v10`, 12 Byte Nonce, Daten, Prüfsumme.
+fn open(sealed: &[u8], key: &[u8], hashed: bool) -> Option<String> {
+    use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
+    let body = sealed.strip_prefix(b"v10").filter(|b| b.len() > 28)?;
+    let plain = Aes256Gcm::new_from_slice(key).ok()?.decrypt(body[..12].into(), &body[12..]).ok()?;
+    String::from_utf8(plain.get(if hashed { 32 } else { 0 }..)?.to_vec()).ok()
+}
+
+#[cfg(windows)]
+fn master_key(state: &Path) -> Option<Vec<u8>> {
+    use base64::prelude::{Engine, BASE64_STANDARD};
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
+    let state: serde_json::Value = serde_json::from_slice(&fs::read(state).ok()?).ok()?;
+    let mut sealed = BASE64_STANDARD.decode(state["os_crypt"]["encrypted_key"].as_str()?).ok()?.strip_prefix(b"DPAPI")?.to_vec();
+    let input = CRYPT_INTEGER_BLOB { cbData: sealed.len() as u32, pbData: sealed.as_mut_ptr() };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptUnprotectData(&input, None, None, None, None, 0, &mut out).ok()?;
+        let key = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(out.pbData.cast())));
+        Some(key)
+    }
+}
+
+#[cfg(not(windows))]
+fn master_key(_: &Path) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_chromium_values() {
+        use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
+        let key = [7u8; 32];
+        let mut plain = vec![1u8; 32];
+        plain.extend(b"geheim");
+        let mut sealed = b"v10".to_vec();
+        sealed.extend([3u8; 12]);
+        sealed.extend(Aes256Gcm::new_from_slice(&key).unwrap().encrypt((&[3u8; 12]).into(), &plain[..]).unwrap());
+        assert_eq!(open(&sealed, &key, true).as_deref(), Some("geheim"));
+        assert_eq!(open(&sealed, &[8u8; 32], true), None);
+    }
+}

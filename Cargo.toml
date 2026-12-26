@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/desktop", "crates/android", "crates/engine"]
-default-members = ["crates/core", "crates/desktop", "crates/android", "crates/engine"]
+members = ["crates/core", "crates/desktop", "crates/android", "crates/engine", "crates/browser"]
+default-members = ["crates/core", "crates/desktop", "crates/android", "crates/engine", "crates/browser"]
 
 [workspace.package]
 version = "0.3.1"
@@ -18,3 +18,11 @@ panic = "unwind"
 # Argon2 und die Filterengine sind in Debug-Builds sonst unbenutzbar langsam.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Zum Ausprobieren: fast so schnell wie `release`, aber viel schneller gebaut.
+[profile.probe]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false

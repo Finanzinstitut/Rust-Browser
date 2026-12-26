@@ -275,17 +275,22 @@ impl Core {
         })
     }
 
-    /// Skript zum Ausfüllen eines Logins, sofern der Eintrag wirklich zur Seite gehört. `auto`: ohne
-    /// Klick des Nutzers; dann gelten strengere Regeln.
-    pub fn fill_script(&self, id: &str, page: &str, auto: bool) -> Result<String, String> {
+    /// Gibt ein Login heraus, sofern der Eintrag wirklich zur Seite gehört. `auto`: ohne Klick des
+    /// Nutzers; dann gelten strengere Regeln.
+    pub fn login_for(&self, id: &str, page: &str, auto: bool) -> Result<Login, String> {
         let db = self.db();
         let vault = self.vault();
-        let matches = vault.matches(&db, page)?;
-        let l = matches.iter().find(|l| l.id == id).filter(|l| !auto || Vault::same_host(l, page)).ok_or("wrong_site")?;
+        let l = vault.matches(&db, page)?.into_iter().find(|l| l.id == id).filter(|l| !auto || Vault::same_host(l, page)).ok_or("wrong_site")?;
         if !auto {
             // Nur eine Sortierhilfe; ausfüllen geht auch ohne.
             let _ = vault.chosen(&db, id);
         }
+        Ok(l)
+    }
+
+    /// Skript zum Ausfüllen eines Logins.
+    pub fn fill_script(&self, id: &str, page: &str, auto: bool) -> Result<String, String> {
+        let l = self.login_for(id, page, auto)?;
         // Benutzername zuletzt einsetzen, damit ein Passwort mit "__USER__" nichts verschiebt.
         let (head, tail) = FILL_JS.split_once("__USER__").expect("template");
         let tail = tail.replacen("__PASS__", &js(&l.password), 1);

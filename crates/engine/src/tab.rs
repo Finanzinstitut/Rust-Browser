@@ -95,7 +95,7 @@ pub fn absolute(css: &str, base: &Url) -> String {
     out + rest
 }
 
-fn data(url: &str) -> Option<Response> {
+pub fn data(url: &str) -> Option<Response> {
     let (kind, body) = url.strip_prefix("data:")?.split_once(',')?;
     let base64 = kind.trim_end().to_ascii_lowercase().ends_with("base64");
     let mut out = Vec::new();
@@ -175,6 +175,12 @@ pub fn wrap(r: &Response) -> Option<String> {
 impl Tab {
     #[allow(clippy::too_many_arguments)]
     pub fn new(url: Url, html: &str, referrer: &str, size: (f32, f32), scale: f32, dark: bool, fonts: Rc<Fonts>, host: Box<dyn Host>) -> Tab {
+        Tab::with(url, html, referrer, size, scale, dark, fonts, host, "", "")
+    }
+
+    /// Wie `new`, dazu Regeln und ein Skript des Werbeblockers, das vor allen anderen läuft.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with(url: Url, html: &str, referrer: &str, size: (f32, f32), scale: f32, dark: bool, fonts: Rc<Fonts>, host: Box<dyn Host>, css: &str, script: &str) -> Tab {
         let mut page = Page::new(html, size.0, size.1);
         page.scale = scale;
         page.env.dark = dark;
@@ -185,6 +191,10 @@ impl Tab {
         vm.web.referrer = referrer.into();
         web::setup(&mut vm);
         let mut t = Tab { vm, load: Loader::default(), next: 1 << 24, mark: None, marking: false, field: None, cursor: "default".into(), title: String::new(), dirty: true, blink: true, refresh: None };
+        t.hide(css);
+        if !script.is_empty() {
+            t.eval(script);
+        }
         let all: Vec<Id> = t.vm.page.dom.descendants(ROOT).filter(|n| t.vm.page.dom.tag(*n) == "script").collect();
         for n in all {
             t.vm.web.started.insert(n);
@@ -197,6 +207,32 @@ impl Tab {
 
     fn dom(&self) -> &Dom {
         &self.vm.page.dom
+    }
+
+    /// Zusätzliche Regeln des Browsers, die die Seite nicht sieht
+    pub fn hide(&mut self, css: &str) {
+        if !css.is_empty() {
+            self.vm.page.extra.push(Rc::new(css::parse(css)));
+            self.vm.page.change += 1;
+        }
+    }
+
+    /// Anmeldefelder: Benutzername (falls erkennbar) und Passwort
+    pub fn login(&mut self) -> Option<(Option<Id>, Id)> {
+        let dom = self.dom();
+        let kind = |n: Id| dom.attr(n, "type").unwrap_or("text").to_ascii_lowercase();
+        let seen = |n: &Id| self.vm.page.styles.contains_key(n) && dom.attr(*n, "disabled").is_none();
+        let all: Vec<Id> = dom.descendants(ROOT).filter(|n| dom.tag(*n) == "input").filter(seen).collect();
+        let at = all.iter().position(|n| kind(*n) == "password")?;
+        let user = all[..at].iter().rev().find(|n| matches!(&*kind(**n), "text" | "email" | "tel")).copied();
+        Some((user, all[at]))
+    }
+
+    /// Was gerade in den Anmeldefeldern steht
+    pub fn typed(&mut self) -> Option<(String, String)> {
+        let (user, pass) = self.login()?;
+        let p = self.dom().value(pass);
+        (!p.is_empty()).then(|| (user.map(|u| self.dom().value(u)).unwrap_or_default().to_string(), p.to_string()))
     }
 
     fn base(&self) -> Url {
@@ -756,7 +792,7 @@ impl Tab {
     }
 
     /// Zeiger in Bildpunkten des Fensters. `kind`: move, down, up, menu, leave
-    pub fn mouse(&mut self, kind: &str, x: f32, y: f32, button: u8, mods: u8) {
+    pub fn mouse(&mut self, kind: &str, x: f32, y: f32, button: u8, mods: u8) -> bool {
         self.vm.start(LIMIT);
         flush(&mut self.vm);
         let k = self.vm.page.scale;
@@ -832,6 +868,7 @@ impl Tab {
             }
             _ => {}
         }
+        stop
     }
 
     /// Wählt das Wort oder den Absatz unter dem Zeiger aus.
@@ -879,21 +916,73 @@ impl Tab {
         }
     }
 
-    /// Rollt den Bereich unter dem Zeiger, sonst die Seite. Liefert, ob sich etwas bewegt hat.
-    pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, mods: u8, ask: bool) -> bool {
+    /// Sucht Text, markiert die nächste Stelle und rollt hin. Liefert Nummer und Anzahl der Treffer.
+    pub fn search(&mut self, text: &str, back: bool) -> (usize, usize) {
+        flush(&mut self.vm);
+        let low = |c: char| c.to_lowercase().next().unwrap_or(c);
+        let want: Vec<char> = text.chars().map(low).collect();
+        let mut hits = Vec::new();
+        if !want.is_empty() {
+            for (i, _, t) in paint::texts(&self.vm.page.cmds) {
+                let l: Vec<char> = t.chars().map(low).collect();
+                let mut at = 0;
+                while at + want.len() <= l.len() {
+                    if l[at..].starts_with(&want) {
+                        hits.push(((i, at), (i, at + want.len())));
+                        at += want.len();
+                    } else {
+                        at += 1;
+                    }
+                }
+            }
+        }
+        self.dirty = true;
+        let old = self.mark.take();
+        if hits.is_empty() {
+            return (0, 0);
+        }
+        // Beim Weitertippen bleibt die Marke auf derselben Stelle, wenn sie noch passt.
+        let same = |o: &((usize, usize), (usize, usize))| o.1 .1 - o.0 .1 == want.len();
+        let n = hits.len();
+        let i = match old {
+            None => 0,
+            Some(o) if back => hits.iter().rposition(|h| h.0 < o.0).unwrap_or(n - 1),
+            Some(o) => hits.iter().position(|h| if same(&o) { h.0 > o.0 } else { h.0 >= o.0 }).unwrap_or(0),
+        };
+        self.mark = Some(hits[i]);
+        self.vm.web.selection = text.into();
+        if let Some(r) = paint::char_rect(&self.vm.page.cmds[hits[i].0 .0], hits[i].0 .1, hits[i].1 .1) {
+            let (k, h) = (self.vm.page.scale, self.vm.page.env.height);
+            let y = r.y0 / k;
+            if y < 60.0 || y > h - 80.0 {
+                let s = self.vm.page.scroll.page;
+                web::scroll_to(&mut self.vm, ROOT, s.0, s.1 + y - h * 0.4);
+                self.settle();
+            }
+        }
+        (i + 1, n)
+    }
+
+    /// Fragt die Seite, ob sie das Rollen selbst übernimmt.
+    pub fn wheel_event(&mut self, x: f32, y: f32, dx: f32, dy: f32, mods: u8) -> bool {
         flush(&mut self.vm);
         let k = self.vm.page.scale;
         let node = self.vm.page.hit(x, y).map(|h| self.element(h.node));
-        if ask {
-            self.vm.start(LIMIT);
-            let d = self.vm.array(vec![Val::Num(f64::from(dx)), Val::Num(f64::from(dy))]);
-            let args = ["wheel".into(), Val::Num(f64::from(x / k)), Val::Num(f64::from(y / k)), Val::Num(0.0), Val::Num(f64::from(mods)), d];
-            let stop = call(&mut self.vm, "mouse", &args, node).is_ok_and(|v| Vm::truthy(&v));
-            self.settle();
-            if stop {
-                return true;
-            }
+        self.vm.start(LIMIT);
+        let d = self.vm.array(vec![Val::Num(f64::from(dx)), Val::Num(f64::from(dy))]);
+        let args = ["wheel".into(), Val::Num(f64::from(x / k)), Val::Num(f64::from(y / k)), Val::Num(0.0), Val::Num(f64::from(mods)), d];
+        let stop = call(&mut self.vm, "mouse", &args, node).is_ok_and(|v| Vm::truthy(&v));
+        self.settle();
+        stop
+    }
+
+    /// Rollt den Bereich unter dem Zeiger, sonst die Seite. Liefert, ob sich etwas bewegt hat.
+    pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, mods: u8, ask: bool) -> bool {
+        if ask && self.wheel_event(x, y, dx, dy, mods) {
+            return true;
         }
+        flush(&mut self.vm);
+        let node = self.vm.page.hit(x, y).map(|h| self.element(h.node));
         let mut n = node;
         while let Some(id) = n {
             n = self.dom().node(id).parent;

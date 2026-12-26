@@ -89,6 +89,16 @@ struct Inner {
 #[derive(Clone)]
 pub struct Shield(Arc<Inner>);
 
+/// Was auf einer Seite ausgeblendet und eingespielt wird
+#[derive(Clone, Debug, Default)]
+pub struct Cosmetics {
+    pub css: String,
+    pub script: String,
+    /// Dürfen auch allgemeine Regeln gelten?
+    pub generic: bool,
+    pub exceptions: HashSet<String>,
+}
+
 fn resources() -> Vec<Resource> {
     serde_json::from_str(RESOURCES).unwrap_or_default()
 }
@@ -311,6 +321,34 @@ impl Shield {
             CONTENT_JS.replacen("__CONFIG__", &config.to_string(), 1),
             res.injected_script
         )
+    }
+
+    /// Regeln zum Ausblenden und Skripte für eine Seite, getrennt für die eigene Engine
+    pub fn cosmetics(&self, url: &str) -> Cosmetics {
+        let mut c = Cosmetics::default();
+        if !url.starts_with("http") || !self.active_on(url) {
+            return c;
+        }
+        self.wait();
+        let guard = self.0.engine.read().unwrap();
+        let Some(engine) = guard.as_ref() else { return c };
+        let res = engine.url_cosmetic_resources(url);
+        for s in &res.hide_selectors {
+            c.css.push_str(s);
+            c.css.push_str("{display:none!important}\n");
+        }
+        for raw in &res.procedural_actions {
+            let filter = serde_json::from_str::<adblock::cosmetic_filter_cache::ProceduralOrActionFilter>(raw);
+            if let Some((selector, style)) = filter.ok().and_then(|f| f.as_css()) {
+                c.css.push_str(&format!("{selector}{{{style}}}\n"));
+            }
+        }
+        c.generic = !res.generichide;
+        c.exceptions = res.exceptions;
+        if !res.injected_script.is_empty() {
+            c.script = format!("(()=>{{const scriptletGlobals={{canDebug:false}};\n{}\n}})();", res.injected_script);
+        }
+        c
     }
 
     /// Generische Regeln zu den auf der Seite tatsächlich vorkommenden Klassen und IDs.
