@@ -130,6 +130,9 @@ impl Net {
             *n += 1;
         }
         let out = self.follow(r, page);
+        if std::env::var_os("OXIDE_LOG").is_some() && r.kind != "image" {
+            eprintln!("Netz {} {} {} {}", r.kind, out.status, out.error.as_deref().unwrap_or("-"), r.url.chars().take(200).collect::<String>());
+        }
         if let Ok(mut n) = self.gate.0.lock() {
             *n -= 1;
         }

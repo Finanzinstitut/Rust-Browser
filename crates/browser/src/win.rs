@@ -574,6 +574,24 @@ unsafe fn inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT>
                 with(|w| SetCursor(Some(w.cursor)));
                 Some(LRESULT(1))
             }
+            // Alt+Leertaste: Das Menü öffnen wir selbst, sonst hält Windows nach Esc die Tasten weiter fest.
+            WM_SYSCOMMAND if wp.0 & 0xfff0 == SC_KEYMENU as usize => {
+                if lp.0 == 0x20 {
+                    let zoomed = is_zoomed(hwnd);
+                    let menu = GetSystemMenu(hwnd, false);
+                    for (id, on) in [(SC_RESTORE, zoomed), (SC_MOVE, !zoomed), (SC_SIZE, !zoomed), (SC_MAXIMIZE, !zoomed)] {
+                        let _ = EnableMenuItem(menu, id, if on { MF_ENABLED } else { MF_GRAYED });
+                    }
+                    let mut r = RECT::default();
+                    let _ = GetWindowRect(hwnd, &mut r);
+                    let k = GetDpiForWindow(hwnd) as i32;
+                    let id = TrackPopupMenu(menu, TPM_RETURNCMD, r.left + 8 * k / 96, r.top + 40 * k / 96, None, hwnd, None);
+                    if id.0 != 0 {
+                        let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(id.0 as usize), LPARAM(0));
+                    }
+                }
+                Some(LRESULT(0))
+            }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let vk = wp.0 as u16;
                 let repeat = lp.0 & (1 << 30) != 0;

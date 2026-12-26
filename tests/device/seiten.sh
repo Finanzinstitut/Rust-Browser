@@ -17,7 +17,8 @@ while read -r name url frage; do
 done <<'L'
 wikipedia https://de.wikipedia.org/wiki/Rust_(Programmiersprache)
 google https://www.google.com/search?q=rust+programmiersprache&hl=de document.documentElement.outerHTML.slice(0,9000)
-duckduckgo https://duckduckgo.com/?q=rust
+duckduckgo https://duckduckgo.com/?q=rust [typeof(DDG),typeof(deepPreloaderOnLoad),typeof(DDG?.deep),typeof(React),Object.keys(DDG??{}).join(),performance.getEntriesByType('resource').map(e=>e.name).join()].join('|')
+ddghtml https://html.duckduckgo.com/html/?q=rust
 bing https://www.bing.com/search?q=rust
 heise https://www.heise.de/ [...document.querySelectorAll('a-img')].slice(0,2).map(e=>e.outerHTML+' ## '+e.shadowRoot?.innerHTML).join('|')
 tagesschau https://www.tagesschau.de/
