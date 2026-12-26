@@ -41,11 +41,13 @@ pub struct Dom {
     pub log: Option<Vec<Touch>>,
     /// Wirt ↔ Schattenbaum
     marks: std::collections::HashMap<(Id, bool), Id>,
+    /// Welche Regelsätze im Schattenbaum eines Wirts gelten
+    rules: std::collections::HashMap<Id, Vec<usize>>,
 }
 
 impl Default for Dom {
     fn default() -> Self {
-        Dom { nodes: vec![Node { parent: None, children: Vec::new(), kind: Kind::Document }], version: 0, log: None, marks: std::collections::HashMap::new() }
+        Dom { nodes: vec![Node { parent: None, children: Vec::new(), kind: Kind::Document }], version: 0, log: None, marks: std::collections::HashMap::new(), rules: std::collections::HashMap::new() }
     }
 }
 
@@ -216,6 +218,35 @@ impl Dom {
         self.marks.insert((host, false), root);
         self.marks.insert((root, true), host);
         self.note(Touch::Whole(host));
+    }
+
+    pub fn set_rules(&mut self, host: Id, root: Id, keys: Vec<usize>) {
+        if self.shadow(host) == Some(root) && self.rules.get(&host) != Some(&keys) {
+            self.rules.insert(host, keys);
+            if let Some(l) = &mut self.log {
+                l.push(Touch::Whole(host));
+            }
+        }
+    }
+
+    pub fn uses_rules(&self, host: Id, key: usize) -> bool {
+        self.shadow(host).is_some() && self.rules.get(&host).is_some_and(|l| l.contains(&key))
+    }
+
+    /// `<template shadowrootmode>` wird beim Lesen der Seite zum Schattenbaum des Elements darüber.
+    pub fn raise_shadows(&mut self) {
+        let all: Vec<Id> = self.descendants(ROOT).filter(|n| self.tag(*n) == "template" && self.attr(*n, "shadowrootmode").is_some()).collect();
+        for t in all {
+            let Some(h) = self.nodes[t].parent.filter(|h| self.is_element(*h) && self.shadow(*h).is_none()) else { continue };
+            let mode = if self.attr(t, "shadowrootmode") == Some("closed") { "closed" } else { "open" };
+            let r = self.create(Kind::Document);
+            for c in self.nodes[t].children.clone() {
+                self.insert(r, c, None);
+            }
+            self.detach(t);
+            self.set_attr(h, "%shadow", mode);
+            self.set_shadow(h, r);
+        }
     }
 
     pub fn hosts(&self) -> Vec<(Id, Id)> {

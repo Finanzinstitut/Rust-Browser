@@ -1585,6 +1585,11 @@ impl Styler {
     }
 
     /// Welche Regeln treffen, in der Reihenfolge, in der sie sich überstimmen. `above` siebt nach den Vorfahren.
+    /// Kommt eine der Regeln von der Seite und nicht vom Browser?
+    pub fn is_page(&self, list: &[u32]) -> bool {
+        list.iter().any(|i| self.entries[*i as usize].page)
+    }
+
     pub fn rules(&self, dom: &Dom, id: Id, pseudo: Option<&str>, above: &Sieve, env: &Env) -> Vec<u32> {
         let index = &self.index[usize::from(pseudo.is_some())];
         let mut list: Vec<u32> = Vec::new();

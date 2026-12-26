@@ -187,6 +187,7 @@ impl Tab {
         page.scale = scale;
         page.env.dark = dark;
         page.env.target = url.hash.clone().map(|h| crate::url::unescape(&h));
+        page.dom.raise_shadows();
         page.dom.seal(ROOT);
         let mut vm = Vm::new(page);
         vm.web = web::Web::new(url, fonts, host);
@@ -1313,6 +1314,37 @@ mod tests {
         t.tick(true);
         t.tick(true);
         assert_eq!(js(&mut t, "getComputedStyle(a).opacity+l.at(-1)"), "0fertig");
+        });
+    }
+
+    /// Schattenbäume aus dem HTML gelten sofort, eigene Elemente übernehmen sie, und geteilte Stylesheets wirken in allen.
+    #[test]
+    fn shadow_trees_from_html_and_shared_sheets() {
+        on_stack(|| {
+            let mut t = open("<x-a id=a><template shadowrootmode=open><style>:host{display:block;width:50px}b{display:block;height:7px}</style><b></b><slot></slot><x-b></x-b></template><i id=i>x</i></x-a><x-c id=c></x-c><x-c id=d></x-c>", &[]);
+            assert_eq!(js(&mut t, "[a.offsetWidth,a.shadowRoot.querySelector('b').offsetHeight,a.shadowRoot.host===a,a.querySelector('template'),a.shadowRoot.mode].join()"), "50,7,true,,open");
+            js(&mut t, "var s=new CSSStyleSheet;s.replaceSync(':host{display:block;width:30px}p{margin:0;height:9px}');customElements.define('x-c',class extends HTMLElement{constructor(){super();this.attachShadow({mode:'open'}).adoptedStyleSheets=[s];this.shadowRoot.innerHTML='<p></p>'}});customElements.define('x-b',class extends HTMLElement{connectedCallback(){this.textContent='da'}})");
+            t.tick(true);
+            assert_eq!(js(&mut t, "[c.offsetWidth,d.offsetWidth,d.offsetHeight,a.shadowRoot.querySelector('x-b').textContent,a.offsetWidth].join()"), "30,30,9,da,50");
+            js(&mut t, "s.replaceSync(':host{display:block;width:40px}p{margin:0;height:4px}')");
+            assert_eq!(js(&mut t, "[c.offsetWidth,d.offsetHeight,document.adoptedStyleSheets.length].join()"), "40,4,0");
+            js(&mut t, "c.shadowRoot.adoptedStyleSheets=[]");
+            assert_eq!(js(&mut t, "[c.shadowRoot.querySelector('p').offsetHeight,d.offsetWidth,a.attachShadow({mode:'open'}).childNodes.length].join()"), "0,40,0");
+        });
+    }
+
+    /// Regeln der Seite färben auch die Teile eines SVG, und Änderungen daran werden gezeichnet.
+    #[test]
+    fn page_rules_paint_svg_parts() {
+        on_stack(|| {
+            let mut t = open("<style>:root{--k:#00f}body{margin:0}.l .t{fill:var(--k)}.l.x .t{fill:#0f0}.w{display:none}</style><svg id=v class=l width=20 height=20 viewBox='0 0 20 20' style='display:block'><g><path class=t fill=red d='M0 0h20v20H0z'/><path class=w d='M0 0h20v20H0z'/></g></svg>", &[]);
+            let mut p = Pixmap::new(400, 300);
+            t.paint(&mut p);
+            assert_eq!(p.data[10 * 400 + 10], [0, 0, 255, 255]);
+            js(&mut t, "v.classList.add('x')");
+            t.tick(true);
+            t.paint(&mut p);
+            assert_eq!(p.data[10 * 400 + 10], [0, 255, 0, 255]);
         });
     }
 

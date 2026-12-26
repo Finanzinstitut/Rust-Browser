@@ -586,7 +586,7 @@ impl Cmd {
 
     fn uses(&self, new: &dyn Fn(&str) -> bool) -> bool {
         let img = |i: &Image| matches!(i, Image::Url(u) if new(u));
-        matches!(&self.draw, Draw::Box { what: Some(What::Image(u)), .. } if new(u)) || matches!(&self.draw, Draw::Box { what: Some(What::Svg(id)), .. } if new(&format!("svg:{id}"))) || self.style.images.iter().chain(self.style.mask.iter().flat_map(|m| m.images.iter())).any(img) || matches!(&self.draw, Draw::Text { back: Some(b), .. } if b.0.images.iter().any(img))
+        matches!(&self.draw, Draw::Box { what: Some(What::Image(u)), .. } if new(u)) || matches!(&self.draw, Draw::Box { what: Some(What::Svg(id, _)), .. } if new(&format!("svg:{id}"))) || self.style.images.iter().chain(self.style.mask.iter().flat_map(|m| m.images.iter())).any(img) || matches!(&self.draw, Draw::Text { back: Some(b), .. } if b.0.images.iter().any(img))
     }
 
     /// Zeichnet dieser Schritt dasselbe wie `o`, das inzwischen um `d` verschoben auf dem Bild liegt?
@@ -832,17 +832,17 @@ impl Painter<'_> {
                 let small = inside(&round, &std::array::from_fn(|i| border[i] + padding[i]));
                 self.picture(out, &c.m, clip, &img, &at, &Path::rounded(&inner.cut(&at), &small));
             }
-            Some(What::Svg(id)) => {
+            Some(What::Svg(id, inks)) => {
                 let k = c.m.zoom();
                 let (pw, ph) = ((inner.w() * k).round().clamp(0.0, 4096.0) as usize, (inner.h() * k).round().clamp(0.0, 4096.0) as usize);
                 if pw == 0 || ph == 0 {
                     return;
                 }
                 let color = s.color;
-                let key = (*id, pw, ph, color, self.print(*id, s));
+                let key = (*id, pw, ph, color, self.print(*id, s, inks));
                 let found = self.cache.svgs.borrow().get(&key).cloned();
                 let img = found.unwrap_or_else(|| {
-                    let p = Rc::new(self.inline_svg(*id, pw, ph, s));
+                    let p = Rc::new(self.inline_svg(*id, pw, ph, s, inks));
                     self.cache.svgs.borrow_mut().insert(key, p.clone());
                     p
                 });
@@ -878,10 +878,10 @@ impl Painter<'_> {
     }
 
     /// Fingerabdruck eines SVG im Dokument, um Änderungen darin zu bemerken
-    fn print(&self, id: Id, s: &Style) -> u64 {
+    fn print(&self, id: Id, s: &Style, inks: &[(Id, String)]) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
-        (&s.fill, &s.stroke).hash(&mut h);
+        (&s.fill, &s.stroke, inks).hash(&mut h);
         for n in std::iter::once(id).chain(self.dom.descendants(id)) {
             if let crate::dom::Kind::Element { tag, attrs, .. } = &self.dom.node(n).kind {
                 tag.hash(&mut h);
@@ -893,15 +893,23 @@ impl Painter<'_> {
 
     /// Fingerabdrücke aller sichtbaren SVGs
     pub fn prints(&self, cmds: &[Cmd]) -> HashMap<Id, u64> {
-        cmds.iter().filter_map(|c| match &c.draw { Draw::Box { what: Some(What::Svg(id)), .. } => Some((*id, self.print(*id, &c.style))), _ => None }).collect()
+        cmds.iter().filter_map(|c| match &c.draw { Draw::Box { what: Some(What::Svg(id, inks)), .. } => Some((*id, self.print(*id, &c.style, inks))), _ => None }).collect()
     }
 
     /// SVG im Dokument: Farben aus den Regeln der Seite gelten auch hier.
-    fn inline_svg(&self, id: Id, w: usize, h: usize, s: &Style) -> Pixmap {
+    fn inline_svg(&self, id: Id, w: usize, h: usize, s: &Style, inks: &[(Id, String)]) -> Pixmap {
         let mut own = Dom::default();
         let copy = own.create(self.dom.node(id).kind.clone());
         own.append(crate::dom::ROOT, copy);
         own.adopt(self.dom, id, copy);
+        if !inks.is_empty() {
+            let pairs: HashMap<Id, Id> = self.dom.descendants(id).zip(own.descendants(copy)).collect();
+            for (n, t) in inks {
+                let Some(&to) = pairs.get(n) else { continue };
+                let all = format!("{};{t}", own.attr(to, "style").unwrap_or(""));
+                own.set_attr(to, "style", &all);
+            }
+        }
         for (n, v) in [("fill", &s.fill), ("stroke", &s.stroke)] {
             if let Some(v) = v {
                 own.set_attr(copy, n, v);

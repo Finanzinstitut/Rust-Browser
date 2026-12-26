@@ -663,6 +663,29 @@ pub fn setup(vm: &mut Vm) {
         vm.page.dom.set_shadow(h, r);
         Ok(Val::Undef)
     });
+    // Schattenbaum, den die Seite schon mitgebracht hat, und ob er offen ist
+    def!("brought", |vm, a| {
+        let h = need(vm, &a[0])?;
+        match vm.page.dom.shadow(h) { Some(r) => vm.wrap(r), None => Ok(Val::Null) }
+    });
+    // Elemente dieser Sorte in allen Schattenbäumen der Seite
+    def!("inner", |vm, a| {
+        let t = vm.string(&a[0])?;
+        let dom = &vm.page.dom;
+        let l: Vec<Id> = dom.hosts().into_iter().filter(|h| dom.connected(h.0)).flat_map(|h| dom.descendants(h.1).filter(|n| dom.tag(*n) == t).collect::<Vec<_>>()).collect();
+        list(vm, l)
+    });
+    def!("give", |vm, a| {
+        let (n, t) = (vm.to_num(&a[0])? as u32, vm.string(&a[1])?);
+        vm.page.give(n, &t);
+        Ok(Val::Undef)
+    });
+    def!("adopt", |vm, a| {
+        let r = need(vm, &a[0])?;
+        let l = vm.string(&a[1])?;
+        vm.page.adopt(r, l.split(',').filter_map(|n| n.parse().ok()).collect());
+        Ok(Val::Undef)
+    });
     def!("version", |vm, _| Ok(Val::Num(vm.page.dom.version as f64)));
     def!("names", |vm, _| Ok(strings(vm, crate::style::KNOWN.iter().map(|s| s.to_string()).collect())));
     def!("sizes", |vm, _| {

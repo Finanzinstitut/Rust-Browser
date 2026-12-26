@@ -864,7 +864,7 @@ fn part(p: &Part, dom: &Dom, id: Id, env: &Env) -> bool {
         Part::Tag(t) => dom.tag(id) == t,
         Part::Id(i) => dom.attr(id, "id") == Some(i),
         Part::Class(c) => dom.has_class(id, c),
-        Part::Attr { name, value, .. } if name == "%host" => dom.shadow(id).is_some() && value.parse() == Ok(id),
+        Part::Attr { name, value, .. } if name == "%host" => value.parse().is_ok_and(|v| dom.uses_rules(id, v)),
         Part::Attr { name, op, value, fold } => dom.attr(id, name).is_some_and(|have| fits(*op, value, *fold, have)),
         Part::Is(l) => l.iter().any(|s| s.matches(dom, id, env)),
         Part::Not(l) => !l.iter().any(|s| s.matches(dom, id, env)),

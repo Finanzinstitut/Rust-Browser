@@ -89,7 +89,13 @@ pub struct Page {
     #[allow(clippy::type_complexity)]
     shades: HashMap<Id, (Vec<Rc<Sheet>>, (f32, f32, bool), Rc<Styler>)>,
     /// Regeln mit `:host` je `<style>`, mit dem Stylesheet, aus dem sie stammen
-    hosted: HashMap<Id, (Rc<Sheet>, Rc<Sheet>)>,
+    /// Regeln aus Schattenbäumen und ihr Teil für `:host`; `texts` findet sie nach ihrem Text, `interned` nach dem `<style>`
+    slips: Vec<(Rc<Sheet>, Option<Rc<Sheet>>)>,
+    texts: HashMap<String, usize>,
+    interned: HashMap<Id, usize>,
+    /// Vom Skript gebaute Stylesheets und die Schattenbäume, die sie benutzen
+    given: HashMap<u32, usize>,
+    adopted: HashMap<Id, Vec<u32>>,
     areas: Option<HashMap<Id, Area>>,
     asked: HashSet<Need>,
     pub motion: Motion,
@@ -104,7 +110,7 @@ pub struct Page {
 impl Page {
     pub fn new(html: &str, width: f32, height: f32) -> Page {
         let env = Env { width, height, ..Env::default() };
-        Page { dom: crate::html::parse(html), env, scale: 1.0, scroll: Scroll::default(), images: HashMap::new(), sheets: HashMap::new(), extra: Vec::new(), styles: HashMap::new(), frag: None, cmds: Vec::new(), uses_hover: false, laid: None, change: 0, soft: 0, hard: None, state: State::default(), arrived: HashSet::new(), shades: HashMap::new(), hosted: HashMap::new(), parsed: HashMap::new(), styler: None, areas: None, asked: HashSet::new(), motion: Motion::default(), last: None, renewed: HashSet::new(), touched: false, cache: Cache::default() }
+        Page { dom: crate::html::parse(html), env, scale: 1.0, scroll: Scroll::default(), images: HashMap::new(), sheets: HashMap::new(), extra: Vec::new(), styles: HashMap::new(), frag: None, cmds: Vec::new(), uses_hover: false, laid: None, change: 0, soft: 0, hard: None, state: State::default(), arrived: HashSet::new(), shades: HashMap::new(), slips: Vec::new(), texts: HashMap::new(), interned: HashMap::new(), given: HashMap::new(), adopted: HashMap::new(), parsed: HashMap::new(), styler: None, areas: None, asked: HashSet::new(), motion: Motion::default(), last: None, renewed: HashSet::new(), touched: false, cache: Cache::default() }
     }
 
     /// Alle Stylesheets in der Reihenfolge des Dokuments; Importe stehen vor dem Rest.
@@ -155,38 +161,34 @@ impl Page {
 
     /// Regeln, die nur in einem Schattenbaum gelten; `:host` trifft den Wirt und kommt zu den allgemeinen Regeln.
     fn shadow_sheets(&mut self) -> (HashMap<Id, Rc<Styler>>, Vec<Rc<Sheet>>) {
-        let (mut inner, mut outer) = (HashMap::new(), Vec::new());
+        let (mut inner, mut used) = (HashMap::new(), std::collections::BTreeSet::<usize>::new());
         for (h, r) in self.dom.hosts() {
             if !self.dom.connected(h) {
                 continue;
             }
-            let mut list = Vec::new();
+            let (mut list, mut keys) = (Vec::new(), Vec::new());
             for n in self.dom.descendants(r).collect::<Vec<_>>() {
                 match self.dom.tag(n) {
                     "style" => {
                         let text = self.dom.text(n) + self.dom.attr(n, "%css").unwrap_or("");
-                        let key = (n, text);
-                        if self.parsed.get(&n).is_none_or(|p| p.0 != key.1) {
-                            let s = Rc::new(css::parse(&key.1));
-                            self.parsed.insert(n, (key.1, s));
+                        if self.parsed.get(&n).is_none_or(|p| p.0 != text) {
+                            let key = self.intern(&text);
+                            self.interned.insert(n, key);
+                            self.parsed.insert(n, (text, self.slips[key].0.clone()));
                         }
+                        keys.push(self.interned[&n]);
                         list.push(self.parsed[&n].1.clone());
-                        if let Some(s) = self.hosted.get(&n).filter(|s| Rc::ptr_eq(&s.0, &self.parsed[&n].1)) {
-                            outer.push(s.1.clone());
-                        } else if self.parsed[&n].0.contains(":host") {
-                            let mark = format!("[%host=\"{h}\"]");
-                            let text = self.parsed[&n].0.replace(":host(", &format!("{mark}:is(")).replace(":host", &mark);
-                            let mut s = css::parse(&text);
-                            s.rules.retain(|r| r.selector.is_host());
-                            let s = Rc::new(s);
-                            self.hosted.insert(n, (self.parsed[&n].1.clone(), s.clone()));
-                            outer.push(s);
-                        }
                     }
                     "link" => list.extend(self.link(n).and_then(|u| self.sheets.get(u)).and_then(|s| s.clone())),
                     _ => {}
                 }
             }
+            for k in self.adopted.get(&r).into_iter().flatten().filter_map(|n| self.given.get(n)) {
+                keys.push(*k);
+                list.push(self.slips[*k].0.clone());
+            }
+            used.extend(&keys);
+            self.dom.set_rules(h, r, keys);
             let view = (self.env.width, self.env.height, self.env.dark);
             let same = |s: &(Vec<Rc<Sheet>>, _, _)| s.1 == view && s.0.len() == list.len() && s.0.iter().zip(&list).all(|(a, b)| Rc::ptr_eq(a, b));
             if !self.shades.get(&r).is_some_and(same) {
@@ -197,7 +199,38 @@ impl Page {
             }
             inner.insert(r, self.shades[&r].2.clone());
         }
-        (inner, outer)
+        (inner, used.iter().filter_map(|k| self.slips[*k].1.clone()).collect())
+    }
+
+    /// Gleicher Text ergibt dieselben Regeln, egal wie oft er in Schattenbäumen vorkommt.
+    fn intern(&mut self, text: &str) -> usize {
+        if let Some(k) = self.texts.get(text) {
+            return *k;
+        }
+        let key = self.slips.len();
+        let host = text.contains(":host").then(|| {
+            let mark = format!("[%host=\"{key}\"]");
+            let mut s = css::parse(&text.replace(":host-context(", ":not(*):is(").replace(":host(", &format!("{mark}:is(")).replace(":host", &mark));
+            s.rules.retain(|r| r.selector.is_host());
+            Rc::new(s)
+        });
+        self.slips.push((Rc::new(css::parse(text)), host));
+        self.texts.insert(text.into(), key);
+        key
+    }
+
+    /// Ein vom Skript gebautes Stylesheet hat einen neuen Text.
+    pub fn give(&mut self, sheet: u32, text: &str) {
+        let key = self.intern(text);
+        if self.given.insert(sheet, key) != Some(key) && self.adopted.values().any(|l| l.contains(&sheet)) {
+            self.nudge();
+        }
+    }
+
+    /// `adoptedStyleSheets` eines Schattenbaums
+    pub fn adopt(&mut self, root: Id, sheets: Vec<u32>) {
+        self.adopted.insert(root, sheets);
+        self.nudge();
     }
 
     /// Rechnet Regeln und Layout neu und meldet, was noch fehlt.

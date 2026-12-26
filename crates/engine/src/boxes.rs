@@ -14,7 +14,8 @@ use std::rc::Rc;
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     Image(String),
-    Svg(Id),
+    /// Mit den Farben, die die Regeln der Seite den Teilen darin geben
+    Svg(Id, Rc<Vec<(Id, String)>>),
     /// Kästchen oder Punkt, angekreuzt oder nicht
     Check { round: bool, on: bool },
     Range(f32),
@@ -302,6 +303,46 @@ impl<'a> Builder<'a> {
         Some(n)
     }
 
+    /// Was die Regeln der Seite für die Teile eines SVG festlegen, als Angaben für `style`
+    fn inks(&mut self, id: Id, style: &Style) -> Vec<(Id, String)> {
+        let own = self.scope.and_then(|s| self.shadows.get(&s)).cloned();
+        let styler = own.as_deref().unwrap_or(self.styler);
+        let base = Style { fill: None, stroke: None, ..style.child() };
+        let mut out = Vec::new();
+        let mut open: Vec<(Id, Sieve)> = vec![(id, self.above)];
+        while let Some((n, mut above)) = open.pop() {
+            above.add(self.dom, n);
+            for &c in &self.dom.node(n).children {
+                if !self.dom.is_element(c) {
+                    continue;
+                }
+                let list = styler.rules(self.dom, c, None, &above, self.env);
+                if styler.is_page(&list) || self.dom.attr(c, "style").is_some_and(|s| s.contains("var(")) {
+                    let s = styler.finish(self.dom, c, None, &list, &[], &base, self.state.root, self.env);
+                    let mut t = String::new();
+                    let mut put = |n: &str, v: &str| t.push_str(&format!("{n}:{v};"));
+                    s.fill.iter().for_each(|v| put("fill", v));
+                    s.stroke.iter().for_each(|v| put("stroke", v));
+                    if s.color != base.color {
+                        let c = s.color;
+                        put("color", &format!("rgba({},{},{},{})", c.0, c.1, c.2, f32::from(c.3) / 255.0));
+                    }
+                    if s.opacity < 1.0 {
+                        put("opacity", &s.opacity.to_string());
+                    }
+                    if s.display == Display::None || !s.visible {
+                        put("display", "none");
+                    }
+                    if !t.is_empty() {
+                        out.push((c, t));
+                    }
+                }
+                open.push((c, above));
+            }
+        }
+        out
+    }
+
     /// Bilder, Formularfelder und alles andere, das nicht einfach seinen Inhalt zeigt.
     fn special(&mut self, id: Id, style: &mut Style) -> Option<(Kind, Vec<Rc<Node>>)> {
         let dom = self.dom;
@@ -337,7 +378,7 @@ impl<'a> Builder<'a> {
                 let view: Vec<f32> = attr("viewbox").unwrap_or("").split([' ', ',']).filter_map(|n| n.parse().ok()).collect();
                 let ratio = (view.len() == 4 && view[3] > 0.0).then(|| view[2] / view[3]);
                 let size = if ratio.is_some() { (None, None) } else { (Some(300.0), Some(150.0)) };
-                Some((Kind::Replaced { size, ratio, what: What::Svg(id) }, Vec::new()))
+                Some((Kind::Replaced { size, ratio, what: What::Svg(id, Rc::new(self.inks(id, style))) }, Vec::new()))
             }
             "input" => {
                 let kind = attr("type").unwrap_or("text").to_ascii_lowercase();
