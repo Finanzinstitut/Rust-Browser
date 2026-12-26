@@ -4,9 +4,9 @@ probe=$1; out=$(mkdir -p "$2"; realpath "$2")
 one() {
     d=$(mktemp -d); u=$2
     printf 'open %s\nidle\nwait 3000\nshot %s/a.ppm\nwheel 640 500 900\nwait 1200\nshot %s/b.ppm\nspeed\nstate\n' "$u" "$d" "$d" |
-        OXIDE_LOG=1 OXIDE_STILL=1 timeout 60 "$probe" "$d/daten" 1280 800 1 > "$out/$1.txt" 2>&1
+        OXIDE_LOG=1 OXIDE_STILL=1 timeout 40 "$probe" "$d/daten" 1280 800 1 > "$out/$1.txt" 2>&1
     echo "$1: Ende $?, $(grep -v '^gezeichnet' "$out/$1.txt" | grep -c .) Meldungen, $(grep -o '[0-9]* Bilder.*' "$out/$1.txt")"
-    for k in a b; do [ -f "$d/$k.ppm" ] && convert "$d/$k.ppm" "$out/$1-$k.png"; done
+    for k in a b; do [ -f "$d/$k.ppm" ] && python3 "$(dirname "$0")/ppm.py" "$d/$k.ppm" "$out/$1-$k.png"; done
 }
 while read -r name url; do
     one "$name" "$url" &

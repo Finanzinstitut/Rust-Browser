@@ -13,7 +13,7 @@ pub const KNOWN: &[&str] = &[
     "border-radius", "box-sizing", "overflow", "overflow-x", "overflow-y", "color", "background", "background-color", "background-image", "background-size", "font", "font-size", "font-weight",
     "font-family", "line-height", "text-align", "text-decoration", "text-transform", "letter-spacing", "white-space", "text-overflow", "vertical-align", "opacity", "visibility", "z-index",
     "transform", "box-shadow", "text-shadow", "flex", "flex-direction", "flex-wrap", "order", "align-items", "align-self", "align-content", "justify-content", "gap", "row-gap", "column-gap", "grid",
-    "grid-template-columns", "grid-template-rows", "grid-template-areas", "grid-area", "grid-column", "grid-row", "object-fit", "aspect-ratio", "-webkit-line-clamp", "outline", "transition", "animation", "translate", "rotate", "scale",
+    "grid-template-columns", "grid-template-rows", "grid-template-areas", "grid-area", "grid-column", "grid-row", "object-fit", "aspect-ratio", "-webkit-line-clamp", "outline", "transition", "animation", "translate", "rotate", "scale", "mask", "mask-image", "mask-size", "mask-position", "mask-repeat", "pointer-events", "cursor", "object-position", "word-break", "overflow-wrap", "font-style", "list-style", "content", "flex-grow", "flex-shrink", "flex-basis", "justify-items", "justify-self", "place-items", "place-content", "background-position", "background-repeat", "background-clip", "transform-origin", "margin-top", "margin-bottom", "margin-left", "margin-right", "padding-top", "padding-bottom", "padding-left", "padding-right", "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,6 +252,8 @@ pub struct Style {
     pub bg_size: Vec<BgSize>,
     pub bg_position: Vec<(Len, Len)>,
     pub bg_repeat: Vec<(bool, bool)>,
+    /// Nur wo dieser Hintergrund deckt, ist der Kasten zu sehen (`mask`).
+    pub mask: Option<Rc<Style>>,
     pub bg_text: bool,
     pub underline: bool,
     pub strike: bool,
@@ -361,6 +363,7 @@ impl Style {
             bg_size: Vec::new(),
             bg_position: Vec::new(),
             bg_repeat: Vec::new(),
+            mask: None,
             bg_text: false,
             underline: false,
             strike: false,
@@ -466,6 +469,14 @@ impl Style {
         matches!(self.position, Position::Absolute | Position::Fixed)
     }
 
+    fn masked(&mut self) -> &mut Style {
+        Rc::make_mut(self.mask.get_or_insert_with(|| Rc::new(Style::initial())))
+    }
+
+    pub fn is_masked(&self) -> bool {
+        self.mask.as_ref().is_some_and(|m| !m.images.is_empty())
+    }
+
     fn copy(&mut self, name: &str, p: &Style) {
         let side = |n: &str| ["top", "right", "bottom", "left"].iter().position(|s| n.contains(s));
         match name {
@@ -514,6 +525,7 @@ impl Style {
             "background-position" => self.bg_position = p.bg_position.clone(),
             "background-repeat" => self.bg_repeat = p.bg_repeat.clone(),
             "background-clip" => self.bg_text = p.bg_text,
+            "mask-image" | "mask-size" | "mask-position" | "mask-repeat" => self.masked().copy(&name.replace("mask", "background"), &p.mask.as_deref().cloned().unwrap_or_else(Style::initial)),
             "text-decoration-line" => (self.underline, self.strike) = (p.underline, p.strike),
             "text-decoration-color" => self.decoration_color = p.decoration_color,
             "vertical-align" => self.vertical_align = p.vertical_align,
@@ -715,6 +727,12 @@ impl Style {
                     }
                 };
                 self.bg_repeat = split(l, b',').into_iter().map(one).collect();
+            }
+            "mask-image" | "mask-size" | "mask-position" | "mask-repeat" => {
+                let color = self.color;
+                let m = self.masked();
+                m.color = color;
+                return m.set(&name.replace("mask", "background"), v, u, parent);
             }
             "background-clip" | "-webkit-background-clip" => self.bg_text = l == "text",
             "-webkit-text-fill-color" => self.color = color(l, self.color)?,
@@ -1114,8 +1132,13 @@ fn tracks(s: &str, u: &Units) -> Option<Vec<Track>> {
 /// Zerlegt Kurzschreibweisen in Einzelwerte.
 fn expand(name: &str, value: &str, out: &mut Vec<(String, String)>) {
     // Alte Schreibweisen mit Kürzel meinen dasselbe.
-    if let Some(n) = name.strip_prefix("-webkit-").or(name.strip_prefix("-moz-")).filter(|n| ["transform", "transition", "animation", "box-shadow", "box-sizing", "flex", "justify-content", "align-"].iter().any(|p| n.starts_with(p))) {
+    if let Some(n) = name.strip_prefix("-webkit-").or(name.strip_prefix("-moz-")).filter(|n| ["transform", "transition", "animation", "box-shadow", "box-sizing", "flex", "justify-content", "align-", "mask"].iter().any(|p| n.starts_with(p))) {
         return expand(n, value, out);
+    }
+    if name == "mask" {
+        let mut all = Vec::new();
+        expand("background", value, &mut all);
+        return out.extend(all.into_iter().filter(|a| ["image", "size", "position", "repeat"].iter().any(|n| a.0.ends_with(n))).map(|(n, v)| (n.replace("background", "mask"), v)));
     }
     let mut put = |n: &str, v: &str| out.push((n.into(), v.into()));
     let w = words(value);

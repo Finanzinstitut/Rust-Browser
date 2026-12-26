@@ -1,7 +1,7 @@
 //! Reguläre Ausdrücke mit Zurückverfolgung, wie JavaScript sie verlangt.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Prop { Letter, Upper, Lower, Number, Punct, Symbol, Space, Mark, Emoji, Latin, Greek, Cyrillic, Han, Kana, Hangul, Arabic, Hebrew, Any, Ascii }
+enum Prop { Letter, Upper, Lower, Number, Punct, Symbol, Space, Mark, Emoji, Latin, Greek, Cyrillic, Han, Kana, Hangul, Arabic, Hebrew, Any, Ascii, Block(u32, u32), None }
 
 #[derive(Clone, Debug)]
 enum Item {
@@ -127,8 +127,21 @@ impl Prop {
             "Any" | "Assigned" => Prop::Any,
             "ASCII" => Prop::Ascii,
             // Seltene Angaben: lieber nichts treffen als das ganze Skript scheitern lassen.
-            "C" | "Cc" | "Cf" | "Co" | "Cn" | "Cs" | "Control" | "Other" | "Default_Ignorable_Code_Point" | "Regional_Indicator" | "Thai" | "Devanagari" | "Bopomofo" => Prop::Mark,
-            _ => return None,
+            "C" | "Cc" | "Cf" | "Co" | "Cn" | "Cs" | "Control" | "Other" | "Default_Ignorable_Code_Point" | "Regional_Indicator" => Prop::Mark,
+            _ => {
+                const BLOCKS: &[(&str, u32, u32)] = &[
+                    ("Armenian", 0x530, 0x58f), ("Syriac", 0x700, 0x74f), ("Thaana", 0x780, 0x7bf), ("Nko", 0x7c0, 0x7ff), ("Samaritan", 0x800, 0x83f), ("Mandaic", 0x840, 0x85f), ("Devanagari", 0x900, 0x97f),
+                    ("Bengali", 0x980, 0x9ff), ("Gurmukhi", 0xa00, 0xa7f), ("Gujarati", 0xa80, 0xaff), ("Oriya", 0xb00, 0xb7f), ("Tamil", 0xb80, 0xbff), ("Telugu", 0xc00, 0xc7f), ("Kannada", 0xc80, 0xcff),
+                    ("Malayalam", 0xd00, 0xd7f), ("Sinhala", 0xd80, 0xdff), ("Thai", 0xe00, 0xe7f), ("Lao", 0xe80, 0xeff), ("Tibetan", 0xf00, 0xfff), ("Myanmar", 0x1000, 0x109f), ("Georgian", 0x10a0, 0x10ff),
+                    ("Ethiopic", 0x1200, 0x139f), ("Cherokee", 0x13a0, 0x13ff), ("Khmer", 0x1780, 0x17ff), ("Mongolian", 0x1800, 0x18af), ("Bopomofo", 0x3100, 0x312f),
+                ];
+                match BLOCKS.iter().find(|b| b.0 == v) {
+                    Some(b) => Prop::Block(b.1, b.2),
+                    // Eine seltene Schrift: trifft nichts, aber das Skript läuft weiter.
+                    None if s.contains('=') => Prop::None,
+                    None => return None,
+                }
+            }
         })
     }
     fn has(self, n: u32) -> bool {
@@ -153,6 +166,8 @@ impl Prop {
             Prop::Hebrew => matches!(n, 0x591..=0x5f4),
             Prop::Any => true,
             Prop::Ascii => n < 128,
+            Prop::Block(a, b) => (a..=b).contains(&n),
+            Prop::None => false,
         }
     }
 }

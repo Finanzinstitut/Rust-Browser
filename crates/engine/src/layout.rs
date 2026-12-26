@@ -1800,7 +1800,8 @@ impl<'n> Lines<'_, 'n> {
         let (pt, pb) = (s.padding[0].resolve(self.cw) + s.border(0), s.padding[2].resolve(self.cw) + s.border(2));
         // Ein Leerzeichen am Zeilenende zählt nicht mit.
         let trail = if end { 0.0 } else { self.line.last().map_or(0.0, |p| p.space.max(0.0)) };
-        let p = &mut self.line[o.slot];
+        // Nach der letzten erlaubten Zeile (`line-clamp`) gibt es keinen Platzhalter mehr.
+        let Some(p) = self.line.get_mut(o.slot) else { return };
         p.w = (self.x - trail - o.x).max(0.0);
         p.frag.w = p.w;
         p.frag.h = a + d + pt + pb;

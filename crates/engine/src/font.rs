@@ -79,7 +79,7 @@ fn unwoff(d: &[u8]) -> Option<Vec<u8>> {
 
 impl Font {
     pub fn new(data: Vec<u8>, index: usize) -> Option<Font> {
-        let data = if data.starts_with(b"wOFF") { unwoff(&data)? } else { data };
+        let data = if data.starts_with(b"wOFF") { unwoff(&data)? } else if data.starts_with(b"wOF2") { crate::woff2::unpack(&data)? } else { data };
         let tables = tables(&data, index)?;
         let at = |t: &[u8; 4]| tables.get(t).map(|t| t.0);
         // Ohne `glyf` stecken die Umrisse in einem Format, das Oxide nicht liest.

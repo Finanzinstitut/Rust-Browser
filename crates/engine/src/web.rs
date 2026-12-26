@@ -995,7 +995,7 @@ pub fn setup(vm: &mut Vm) {
     let k = vm.names.key("%dom");
     let g = vm.global;
     vm.put_hidden(g, k, d.into());
-    for (n, s) in [("baum.js", include_str!("web/baum.js")), ("element.js", include_str!("web/element.js")), ("fenster.js", include_str!("web/fenster.js"))] {
+    for (n, s) in [("baum.js", include_str!("web/baum.js")), ("element.js", include_str!("web/element.js")), ("fenster.js", include_str!("web/fenster.js")), ("rest.js", include_str!("web/rest.js"))] {
         vm.eval_prelude(n, s);
     }
     // `web.js` hat sich alles geholt; Seiten sollen es nicht sehen.

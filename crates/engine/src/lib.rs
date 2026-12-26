@@ -1,6 +1,8 @@
 //! Oxides eigene Browser-Engine. Alles hier ist selbst geschrieben und braucht nur die Standardbibliothek.
 
+pub mod bits;
 pub mod boxes;
+pub mod brotli;
 pub mod css;
 pub mod dom;
 pub mod font;
@@ -19,3 +21,5 @@ pub mod tab;
 pub mod url;
 pub mod value;
 pub mod web;
+pub mod webp;
+pub mod woff2;

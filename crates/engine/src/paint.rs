@@ -30,7 +30,8 @@ enum Draw {
     Box { w: f32, h: f32, border: [f32; 4], padding: [f32; 4], what: Option<What>, canvas: bool },
     Text { w: f32, h: f32, text: Rc<str>, glyphs: Rc<Vec<Glyph>>, base: f32, back: Option<Rc<(Rc<Style>, Matrix, f32, f32)>> },
     Push,
-    Pop(f32),
+    /// Deckkraft und Maße des Kastens
+    Pop(f32, f32, f32),
     Bar { rect: Rect },
 }
 
@@ -124,7 +125,7 @@ fn inside(round: &Round, b: &[f32; 4]) -> Round {
 
 /// Eigene Ebene: Alles darin bleibt beim Stapeln zusammen.
 fn is_context(s: &Style) -> bool {
-    s.opacity < 1.0 || s.is_moved() || matches!(s.position, Position::Fixed | Position::Sticky) || (s.is_positioned() && s.z_index.is_some())
+    s.opacity < 1.0 || s.is_masked() || s.is_moved() || matches!(s.position, Position::Fixed | Position::Sticky) || (s.is_positioned() && s.z_index.is_some())
 }
 
 impl Walk<'_> {
@@ -177,7 +178,7 @@ impl Walk<'_> {
     }
 
     fn context(&mut self, f: &Frag, p: &Place) {
-        let layered = f.style.opacity < 1.0;
+        let layered = f.style.opacity < 1.0 || f.style.is_masked();
         if layered {
             if f.style.opacity <= 0.0 {
                 return;
@@ -196,7 +197,7 @@ impl Walk<'_> {
             self.stacked(c, p);
         }
         if layered {
-            self.push(f, p, Draw::Pop(f.style.opacity));
+            self.push(f, p, Draw::Pop(f.style.opacity, f.w, f.h));
         }
     }
 
@@ -530,7 +531,7 @@ impl Cmd {
 
     fn uses(&self, new: &dyn Fn(&str) -> bool) -> bool {
         let img = |i: &Image| matches!(i, Image::Url(u) if new(u));
-        matches!(&self.draw, Draw::Box { what: Some(What::Image(u)), .. } if new(u)) || matches!(&self.draw, Draw::Box { what: Some(What::Svg(id)), .. } if new(&format!("svg:{id}"))) || self.style.images.iter().any(img) || matches!(&self.draw, Draw::Text { back: Some(b), .. } if b.0.images.iter().any(img))
+        matches!(&self.draw, Draw::Box { what: Some(What::Image(u)), .. } if new(u)) || matches!(&self.draw, Draw::Box { what: Some(What::Svg(id)), .. } if new(&format!("svg:{id}"))) || self.style.images.iter().chain(self.style.mask.iter().flat_map(|m| m.images.iter())).any(img) || matches!(&self.draw, Draw::Text { back: Some(b), .. } if b.0.images.iter().any(img))
     }
 
     /// Zeichnet dieser Schritt dasselbe wie `o`, das inzwischen um `d` verschoben auf dem Bild liegt?
@@ -540,7 +541,7 @@ impl Cmd {
         let look = Rc::ptr_eq(&self.style, &o.style) || self.style == o.style;
         let place = match (&self.draw, &o.draw) {
             (Draw::Push, Draw::Push) => return true,
-            (Draw::Pop(a), Draw::Pop(b)) => return a == b,
+            (Draw::Pop(a, w, h), Draw::Pop(b, w2, h2)) => return a == b && self.style.mask == o.style.mask && (!self.style.is_masked() || near(&self.m, &o.m) && w == w2 && h == h2),
             (Draw::Bar { rect: a }, Draw::Bar { rect: b }) => a == b && still,
             (Draw::Box { canvas: true, h: a, .. }, Draw::Box { canvas: true, h: b, .. }) => return look && (self.style.images.is_empty() || still && a == b),
             (Draw::Box { w, h, border, padding, what, .. }, Draw::Box { w: w2, h: h2, border: b2, padding: p2, what: t2, canvas: false }) => w == w2 && h == h2 && border == b2 && padding == p2 && what == t2 && near(&self.m, &o.m),
@@ -608,7 +609,7 @@ pub fn damage(old: &[Cmd], cmds: &[Cmd], d: (f32, f32), view: &Rect, new: &dyn F
         old[from..old.len() - tail].iter().for_each(|c| add(c.extent().shift(d.0, d.1)));
         cmds[from..cmds.len() - tail].iter().for_each(|c| add(c.extent()));
         // Eine Ebene, die nur zum Teil betroffen ist, ändert womöglich alles in ihr.
-        let part = |l: &[Cmd]| l.iter().any(|c| matches!(c.draw, Draw::Push | Draw::Pop(_)));
+        let part = |l: &[Cmd]| l.iter().any(|c| matches!(c.draw, Draw::Push | Draw::Pop(..)));
         if part(&old[from..old.len() - tail]) || part(&cmds[from..cmds.len() - tail]) {
             add(*view);
         }
@@ -618,7 +619,7 @@ pub fn damage(old: &[Cmd], cmds: &[Cmd], d: (f32, f32), view: &Rect, new: &dyn F
     for (i, (a, b)) in cmds.iter().zip(old).enumerate() {
         match a.draw {
             Draw::Push => group.push(i),
-            Draw::Pop(_) => {
+            Draw::Pop(..) => {
                 let start = group.pop().unwrap_or(0);
                 if !same(a, b) {
                     for k in start..=i {
@@ -631,7 +632,7 @@ pub fn damage(old: &[Cmd], cmds: &[Cmd], d: (f32, f32), view: &Rect, new: &dyn F
             _ => {}
         }
         if !same(a, b) {
-            if matches!(a.draw, Draw::Push) || matches!(b.draw, Draw::Push | Draw::Pop(_)) {
+            if matches!(a.draw, Draw::Push) || matches!(b.draw, Draw::Push | Draw::Pop(..)) {
                 add(*view);
                 return out;
             }
@@ -661,9 +662,12 @@ impl Painter<'_> {
                     below.push((std::mem::replace(out, layer), Rect::default()));
                     continue;
                 }
-                Draw::Pop(o) => {
+                Draw::Pop(o, w, h) => {
                     if let Some((b, used)) = below.pop() {
-                        let layer = std::mem::replace(out, b);
+                        let mut layer = std::mem::replace(out, b);
+                        if let Some(s) = c.style.mask.as_ref().filter(|_| c.style.is_masked() && !used.is_empty()) {
+                            self.mask(&mut layer, &c.m, s, *w, *h, &used);
+                        }
                         out.cover(&layer, *o, &Rect { x0: used.x0.floor(), y0: used.y0.floor(), x1: used.x1.ceil(), y1: used.y1.ceil() });
                         if let Some(b) = below.last_mut() {
                             b.1 = if b.1.is_empty() { used } else { b.1.join(&used) };
@@ -1024,6 +1028,25 @@ impl Painter<'_> {
         }
         let Some((table, at)) = gradient(&s.images[i], w, h) else { return };
         out.paint(mask, clip, |px, py| tile(px as f32 + 0.5, py as f32 + 0.5).map_or([0; 4], |(u, v)| table[(at(u, v).clamp(0.0, 1.0) * 1023.0) as usize]));
+    }
+
+    /// Lässt von einer Ebene nur stehen, was die Maske deckt.
+    fn mask(&self, layer: &mut Pixmap, m: &Matrix, s: &Style, w: f32, h: f32, used: &Rect) {
+        let r = Rect { x0: used.x0.floor(), y0: used.y0.floor(), x1: used.x1.ceil(), y1: used.y1.ceil() }.cut(&layer.area());
+        let mut cover = Pixmap::new(r.w() as usize, r.h() as usize);
+        let area = Rect::new(0.0, 0.0, w, h);
+        let m = Matrix::shift(-r.x0, -r.y0).then(m);
+        let clip = cover.clip();
+        let shape = Mask::fill(&Path::rect(&area).apply(&m), &clip.rect, false);
+        (0..s.images.len()).rev().for_each(|i| self.background(&mut cover, &m, &clip, s, i, &area, &shape));
+        for (y, row) in cover.data.chunks(cover.width.max(1)).enumerate() {
+            let at = (y + r.y0 as usize) * layer.width + r.x0 as usize;
+            for (p, c) in layer.data[at..at + row.len()].iter_mut().zip(row) {
+                if c[3] < 255 {
+                    *p = p.map(|v| (u32::from(v) * u32::from(c[3]) / 255) as u8);
+                }
+            }
+        }
     }
 
     fn scaled(&self, img: &Rc<Pixmap>, w: usize, h: usize) -> Rc<Pixmap> {

@@ -5,27 +5,29 @@ use crate::jar::Cookie;
 use std::fs;
 use std::path::Path;
 
+/// Alle Anmeldungen, die seit `since` entstanden sind, und der Zeitpunkt der neuesten. So kommt auch mit, was beim
+/// letzten Mal noch nicht in der Datei stand, aber nichts zurück, was hier inzwischen gelöscht wurde.
 /// `None`, wenn das Profil gerade gesperrt ist und es später noch einmal versucht werden soll.
-pub fn migrate(profile: &Path) -> Option<Vec<Cookie>> {
+pub fn migrate(profile: &Path, since: i64) -> Option<(Vec<Cookie>, i64)> {
     let root = profile.join("EBWebView");
     let state = root.join("Local State");
     if !state.exists() {
-        return Some(Vec::new());
+        return Some((Vec::new(), since));
     }
     let key = master_key(&state)?;
     let copy = std::env::temp_dir().join(format!("oxide-pur-cookies-{}", std::process::id()));
     fs::copy(root.join("Default").join("Network").join("Cookies"), &copy).ok()?;
-    let rows = read(&copy, &key);
+    let rows = read(&copy, &key, since);
     let _ = fs::remove_file(&copy);
     rows.ok()
 }
 
-fn read(db: &Path, key: &[u8]) -> rusqlite::Result<Vec<Cookie>> {
+fn read(db: &Path, key: &[u8], since: i64) -> rusqlite::Result<(Vec<Cookie>, i64)> {
     let db = rusqlite::Connection::open(db)?;
     // Ab Schema 24 steht vor dem Wert der Hash der Domain.
     let schema: i64 = db.query_row("select value from meta where key='version'", [], |r| r.get::<_, String>(0)).ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let mut q = db.prepare("select host_key,name,encrypted_value,path,expires_utc,is_secure,is_httponly,samesite,value from cookies where has_expires=1")?;
-    let rows = q.query_map([], |r| {
+    let mut q = db.prepare("select host_key,name,encrypted_value,path,expires_utc,is_secure,is_httponly,samesite,value from cookies where has_expires=1 and creation_utc>?1")?;
+    let rows = q.query_map([since], |r| {
         let sealed: Vec<u8> = r.get(2)?;
         let value = if sealed.is_empty() { Some(r.get::<_, String>(8)?) } else { open(&sealed, key, schema >= 24) };
         let host: String = r.get(0).unwrap_or_default();
@@ -42,7 +44,9 @@ fn read(db: &Path, key: &[u8]) -> rusqlite::Result<Vec<Cookie>> {
             site: match r.get::<_, i64>(7).unwrap_or(-1) { 0 => 0, 2 => 2, _ => 1 },
         }))
     })?;
-    Ok(rows.filter_map(|r| r.ok().flatten()).collect())
+    let list = rows.filter_map(|r| r.ok().flatten()).collect();
+    let last = db.query_row("select max(creation_utc) from cookies", [], |r| r.get::<_, Option<i64>>(0))?;
+    Ok((list, last.unwrap_or(0).max(since)))
 }
 
 /// AES-256-GCM, wie Chromium es unter Windows ablegt: `v10`, 12 Byte Nonce, Daten, Prüfsumme.

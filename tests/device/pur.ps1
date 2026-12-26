@@ -19,7 +19,7 @@ function Screen($name) {
     $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $img = New-Object Drawing.Bitmap $b.Width, $b.Height
     [Drawing.Graphics]::FromImage($img).CopyFromScreen(0, 0, 0, 0, $img.Size); $script:n++; $img.Save((Join-Path $Out ('{0:00}-{1}.png' -f $script:n, $name))); $img.Dispose()
 }
-function Pur { @(Get-Process Oxide-Pur, oxide-pur -ErrorAction SilentlyContinue | Where-Object MainWindowHandle | Sort-Object Id -Unique) }
+function Pur { @(Get-Process Oxide-Pur, oxide-pur -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Sort-Object Id -Unique) }
 function Front { $p = (Pur)[0]; if ($p) { [M]::SetForegroundWindow($p.MainWindowHandle) | Out-Null } }
 function Keys($k, $wait = 1) { [Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds ($wait * 1000) }
 function Go($url, $wait = 3) { Front; Keys '^l' 0.5; Keys $url 0.5; Keys '{ENTER}' $wait }
@@ -39,7 +39,7 @@ Ui "await new Promise(r=>setTimeout(r,2000)); await send('vault_create',{passwor
 Start-Sleep 3
 Page "for (let i=0;i<60&&document.readyState!=='complete';i++) await new Promise(r=>setTimeout(r,250)); document.cookie='sitzung=bleibt;max-age=999999;path=/'; return document.cookie"
 Start-Sleep 3
-$app = Get-Process Oxide -ErrorAction SilentlyContinue | Where-Object MainWindowHandle | Select-Object -First 1
+$app = Get-Process Oxide -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
 $before = (Get-FileHash "$env:LOCALAPPDATA\Programs\Oxide\Oxide.exe").Hash
 
 # Einrichten, während das bisherige Oxide offen ist

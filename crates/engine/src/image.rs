@@ -1,4 +1,4 @@
-//! Liest Bilder: PNG, JPEG, GIF, BMP und ICO. SVG steht in `svg.rs`.
+//! Liest Bilder: PNG, JPEG, GIF, BMP und ICO; WebP in `webp.rs`. SVG steht in `svg.rs`.
 
 use crate::inflate::zlib;
 use crate::raster::{premultiply, Pixmap};
@@ -12,6 +12,7 @@ pub fn decode(d: &[u8]) -> Option<Pixmap> {
         [0x89, b'P', b'N', b'G', ..] => png(d),
         [0xff, 0xd8, ..] => jpeg(d),
         [b'G', b'I', b'F', ..] => gif(d),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => crate::webp::decode(d),
         [b'B', b'M', ..] => bmp(d.get(14..)?, d.get(u32::from_le_bytes(d.get(10..14)?.try_into().ok()?) as usize..)?, false),
         [0, 0, 1 | 2, 0, ..] => ico(d),
         _ => None,

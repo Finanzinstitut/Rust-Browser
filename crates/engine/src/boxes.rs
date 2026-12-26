@@ -353,7 +353,7 @@ fn marker(kind: &str, n: i32) -> Option<String> {
 
 /// Alle Bilder aus Hintergründen, damit die Seite sie laden kann.
 pub fn background_urls(styles: &HashMap<Id, Rc<Style>>) -> Vec<String> {
-    let mut out: Vec<String> = styles.values().filter(|s| s.display != Display::None).flat_map(|s| s.images.iter()).filter_map(|i| if let Image::Url(u) = i { Some(u.clone()) } else { None }).collect();
+    let mut out: Vec<String> = styles.values().filter(|s| s.display != Display::None).flat_map(|s| s.images.iter().chain(s.mask.iter().flat_map(|m| m.images.iter()))).filter_map(|i| if let Image::Url(u) = i { Some(u.clone()) } else { None }).collect();
     out.sort();
     out.dedup();
     out

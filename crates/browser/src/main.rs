@@ -28,15 +28,18 @@ fn start() -> Result<(), String> {
     }
     let core = Arc::new(oxide_core::Core::open(&dir)?);
     let file = own.join("cookies.json");
-    let first = !own.join("uebernommen").exists();
     let jar = Jar::open(file);
-    if first {
-        // Anmeldungen aus dem bisherigen Oxide einmalig kopieren; dort bleibt alles, wie es ist.
-        if let Some(list) = alt::migrate(&dir.join("web")) {
-            list.into_iter().for_each(|c| jar.put(c));
-            jar.save();
-            let _ = std::fs::write(own.join("uebernommen"), "");
-        }
+    // Neue Anmeldungen aus dem bisherigen Oxide kopieren; dort bleibt alles, wie es ist.
+    let mark = own.join("uebernommen");
+    let since = std::fs::read_to_string(&mark).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let found = alt::migrate(&dir.join("web"), since);
+    if std::env::var_os("OXIDE_LOG").is_some() {
+        eprintln!("Anmeldungen übernommen: {:?} seit {since}", found.as_ref().map(|f| f.0.len()));
+    }
+    if let Some((list, last)) = found.filter(|f| f.1 > since) {
+        list.into_iter().for_each(|c| jar.put(c));
+        jar.save();
+        let _ = std::fs::write(mark, last.to_string());
     }
     let (news, from) = channel();
     let world = Arc::new(World { net: Net::new(core, jar), store: Store::open(&own.join("speicher.db"))?, news: Mutex::new(news), wake: Box::new(win::wake) });

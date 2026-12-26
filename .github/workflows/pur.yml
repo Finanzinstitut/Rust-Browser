@@ -1,7 +1,7 @@
 name: Oxide Pur (eigene Engine)
 on:
   push:
-    paths: ["crates/browser/**", "crates/engine/**", "crates/core/**", "Cargo.lock", ".github/workflows/pur.yml", "tests/device/pur.ps1", "tests/device/seiten.sh"]
+    paths: ["crates/browser/**", "crates/engine/**", "crates/core/**", "Cargo.lock", ".github/workflows/pur.yml", "tests/device/pur.ps1", "tests/device/seiten.sh", "tests/device/ppm.py"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,9 +20,7 @@ jobs:
       - name: Echte Seiten
         if: always()
         timeout-minutes: 8
-        run: |
-          (sudo apt-get install -y imagemagick fonts-liberation fonts-dejavu fonts-noto-color-emoji || (sudo apt-get update && sudo apt-get install -y imagemagick fonts-liberation fonts-dejavu)) > /dev/null
-          bash tests/device/seiten.sh target/probe/examples/probe seiten
+        run: bash tests/device/seiten.sh target/probe/examples/probe seiten
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: seiten, path: seiten }
