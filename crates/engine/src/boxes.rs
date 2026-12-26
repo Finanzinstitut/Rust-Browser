@@ -81,22 +81,25 @@ pub struct Builder<'a> {
     /// Fertige Werte je Element, auch für Skripte und fürs Zeichnen
     pub styles: HashMap<Id, Rc<Style>>,
     root: f32,
+    /// Regeln je Schattenbaum und der, in dem wir gerade sind
+    pub shadows: HashMap<Id, Rc<Styler>>,
+    scope: Option<Id>,
 }
 
 impl<'a> Builder<'a> {
     pub fn new(dom: &'a Dom, styler: &'a Styler, env: &'a Env, sizes: &'a dyn Fn(&str) -> Option<(f32, f32)>) -> Builder<'a> {
-        Builder { dom, styler, env, sizes, styles: HashMap::new(), root: 16.0 }
+        Builder { dom, styler, env, sizes, styles: HashMap::new(), root: 16.0, shadows: HashMap::new(), scope: None }
     }
 
     pub fn build(&mut self) -> Option<Rc<Node>> {
         let html = self.dom.node(dom::ROOT).children.iter().copied().find(|c| self.dom.tag(*c) == "html")?;
         let base = Style::initial();
-        self.root = self.styler.style(self.dom, html, None, &base, 16.0, self.env).font_size;
+        self.root = self.scope.and_then(|s| self.shadows.get(&s)).map_or(self.styler, |s| &**s).style(self.dom, html, None, &base, 16.0, self.env).font_size;
         self.element(html, &base, &mut 0).into_iter().next()
     }
 
     fn element(&mut self, id: Id, parent: &Style, counter: &mut i32) -> Vec<Rc<Node>> {
-        let mut style = self.styler.style(self.dom, id, None, parent, self.root, self.env);
+        let mut style = self.scope.and_then(|s| self.shadows.get(&s)).map_or(self.styler, |s| &**s).style(self.dom, id, None, parent, self.root, self.env);
         let tag = self.dom.tag(id);
         if style.display == Display::None {
             self.styles.insert(id, Rc::new(style));
@@ -121,9 +124,22 @@ impl<'a> Builder<'a> {
         let mut children = Vec::new();
         children.extend(self.pseudo(id, "before", &style));
         let mut count = self.dom.attr(id, "start").and_then(|s| s.parse::<i32>().ok()).map_or(0, |n| n - 1);
-        for &c in &self.dom.node(id).children {
-            match &self.dom.node(c).kind {
-                dom::Kind::Element { .. } => children.extend(self.element(c, &style, &mut count)),
+        // Im Schattenbaum gelten andere Regeln als außerhalb.
+        let outside = self.scope;
+        if let Some(r) = self.dom.shadow(id) {
+            self.scope = Some(r);
+        }
+        let dom = self.dom;
+        for c in dom.shown(id) {
+            match &dom.node(c).kind {
+                dom::Kind::Element { .. } => {
+                    let here = self.scope;
+                    if tag == "slot" && dom.node(c).parent != Some(id) {
+                        self.scope = dom.ancestors(c).last().filter(|t| dom.host(*t).is_some());
+                    }
+                    children.extend(self.element(c, &style, &mut count));
+                    self.scope = here;
+                }
                 dom::Kind::Text(t) if !t.is_empty() => {
                     let text = Style { display: Display::Inline, ..style.child() };
                     children.push(Rc::new(Node::new(Some(c), Rc::new(text), Kind::Text(t.as_str().into()), Vec::new())));
@@ -131,6 +147,7 @@ impl<'a> Builder<'a> {
                 _ => {}
             }
         }
+        self.scope = outside;
         children.extend(self.pseudo(id, "after", &style));
         if style.display == Display::Contents {
             return children;
@@ -149,7 +166,7 @@ impl<'a> Builder<'a> {
     }
 
     fn pseudo(&mut self, id: Id, name: &str, parent: &Style) -> Option<Rc<Node>> {
-        let s = self.styler.style(self.dom, id, Some(name), parent, self.root, self.env);
+        let s = self.scope.and_then(|s| self.shadows.get(&s)).map_or(self.styler, |s| &**s).style(self.dom, id, Some(name), parent, self.root, self.env);
         if s.display == Display::None {
             return None;
         }
@@ -180,7 +197,7 @@ impl<'a> Builder<'a> {
         let text = |t: &str, style: &Style| Rc::new(Node::new(Some(id), Rc::new(Style { display: Display::Inline, ..style.child() }), Kind::Text(t.into()), Vec::new()));
         match dom.tag(id) {
             "img" => {
-                let url = attr("src").unwrap_or("").to_string();
+                let url = dom.picture(id).unwrap_or("").to_string();
                 match (self.sizes)(&url) {
                     Some((w, h)) => replaced(Some(w), Some(h), What::Image(url)),
                     // Ohne Bild bleibt der Ersatztext, sonst nimmt es keinen Platz ein.
@@ -208,16 +225,16 @@ impl<'a> Builder<'a> {
             }
             "input" => {
                 let kind = attr("type").unwrap_or("text").to_ascii_lowercase();
-                let value = attr("value").unwrap_or("");
+                let value = dom.value(id);
                 let label = match kind.as_str() {
                     "checkbox" | "radio" => {
                         // Selbst gestaltete Kästchen (`appearance: none` mit Hintergrund) bleiben, wie die Seite sie will.
-                        return replaced(Some(13.0), Some(13.0), What::Check { round: kind == "radio", on: attr("checked").is_some() });
+                        return replaced(Some(13.0), Some(13.0), What::Check { round: kind == "radio", on: dom.checked(id) });
                     }
                     "range" => {
                         let num = |n: &str, d: f32| attr(n).and_then(|v| v.parse::<f32>().ok()).unwrap_or(d);
                         let (min, max) = (num("min", 0.0), num("max", 100.0));
-                        let at = (num("value", (min + max) / 2.0) - min) / (max - min).max(0.001);
+                        let at = (value.parse::<f32>().unwrap_or((min + max) / 2.0) - min) / (max - min).max(0.001);
                         return replaced(Some(129.0), Some(16.0), What::Range(at.clamp(0.0, 1.0)));
                     }
                     "image" => {
@@ -227,10 +244,10 @@ impl<'a> Builder<'a> {
                     }
                     "submit" => attr("value").unwrap_or("Senden").to_string(),
                     "reset" => attr("value").unwrap_or("Zurücksetzen").to_string(),
-                    "button" => value.to_string(),
-                    "file" => "Datei auswählen".to_string(),
+                    "button" => value,
+                    "file" => attr("%files").unwrap_or("Datei auswählen").to_string(),
                     "password" => "•".repeat(value.chars().count()),
-                    _ => value.to_string(),
+                    _ => value,
                 };
                 let mut inner = style.child();
                 if label.is_empty() {
@@ -248,7 +265,7 @@ impl<'a> Builder<'a> {
                 Some((Kind::Box, vec![Rc::new(line)]))
             }
             "textarea" => {
-                let own = dom.attr(id, "value").map_or_else(|| dom.text(id), str::to_string);
+                let own = dom.value(id);
                 let mut inner = style.child();
                 let shown = if own.is_empty() {
                     inner.color = style.color.mix(Color(128, 128, 128, 255), 0.75);
@@ -260,8 +277,7 @@ impl<'a> Builder<'a> {
             }
             "select" => {
                 let all: Vec<Id> = dom.descendants(id).filter(|o| dom.tag(*o) == "option").collect();
-                let on = all.iter().find(|o| dom.attr(**o, "selected").is_some()).or(all.first());
-                let label = on.map(|o| dom.text(*o)).unwrap_or_default();
+                let label = dom.chosen(id).map(|o| dom.attr(o, "label").map_or_else(|| dom.text(o), str::to_string)).unwrap_or_default();
                 let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
                 // So breit wie der längste Eintrag
                 if style.width.is_auto() {

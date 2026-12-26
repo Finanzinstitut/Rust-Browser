@@ -37,6 +37,8 @@ pub struct Env {
     pub active: Option<Id>,
     pub focus: Option<Id>,
     pub target: Option<String>,
+    /// Bezugselement für `:scope` in `querySelector`
+    pub scope: Option<Id>,
 }
 
 pub fn parse(source: &str) -> Sheet {
@@ -397,6 +399,16 @@ pub struct Selector {
 const STATES: &[&str] = &["root", "hover", "active", "focus", "focus-within", "focus-visible", "checked", "disabled", "enabled", "link", "empty", "target", "scope", "required", "optional", "placeholder-shown", "read-only", "read-write", "defined"];
 
 impl Selector {
+    /// Enthält etwas, das es in CSS nicht gibt
+    pub fn is_unknown(&self) -> bool {
+        self.parts.iter().any(|p| p.1.iter().any(|p| matches!(p, Part::Never)))
+    }
+
+    /// Trifft nur den Wirt eines Schattenbaums selbst
+    pub fn is_host(&self) -> bool {
+        self.parts.len() == 1 && self.parts[0].1.iter().any(|p| matches!(p, Part::Attr { name, .. } if name == "%host"))
+    }
+
     pub fn list(s: &str) -> Vec<Selector> {
         split(s, b',').iter().filter_map(|s| Selector::parse(s)).collect()
     }
@@ -507,6 +519,10 @@ impl Selector {
                         }
                         "any-link" => Part::State("link"),
                         "lang" => Part::Attr { name: "lang".into(), op: '|', value: unquote(arg), fold: true },
+                        "popover-open" => Part::Attr { name: "popover-open".into(), op: '?', value: String::new(), fold: false },
+                        "modal" => Part::Attr { name: "%modal".into(), op: '?', value: String::new(), fold: false },
+                        // Gibt es, trifft hier aber nie zu.
+                        "fullscreen" | "autofill" | "-webkit-autofill" | "visited" | "host" | "defined" | "picture-in-picture" | "user-invalid" | "-webkit-full-screen" | "default" | "playing" | "paused" => Part::Is(Vec::new()),
                         n => STATES.iter().find(|s| **s == n).map_or(Part::Never, |s| Part::State(s)),
                     };
                     compound.push(part);
@@ -632,6 +648,7 @@ fn part(p: &Part, dom: &Dom, id: Id, env: &Env) -> bool {
         Part::Tag(t) => dom.tag(id) == t,
         Part::Id(i) => dom.attr(id, "id") == Some(i),
         Part::Class(c) => dom.has_class(id, c),
+        Part::Attr { name, value, .. } if name == "%host" => dom.shadow(id).is_some() && value.parse() == Ok(id),
         Part::Attr { name, op, value, fold } => dom.attr(id, name).is_some_and(|have| {
             let (h, v) = if *fold { (have.to_lowercase(), value.to_lowercase()) } else { (have.to_string(), value.clone()) };
             match op {
@@ -666,12 +683,13 @@ fn part(p: &Part, dom: &Dom, id: Id, env: &Env) -> bool {
             let has = |n: &str| dom.attr(id, n).is_some();
             let field = matches!(dom.tag(id), "input" | "textarea" | "select" | "button" | "option" | "fieldset");
             match *s {
+                "scope" if env.scope.is_some() => env.scope == Some(id),
                 "root" | "scope" => dom.node(id).parent == Some(ROOT),
                 "hover" => within(env.hover),
                 "active" => within(env.active),
                 "focus" | "focus-visible" => env.focus == Some(id),
                 "focus-within" => within(env.focus),
-                "checked" => has("checked") || (dom.tag(id) == "option" && has("selected")),
+                "checked" => dom.checked(id),
                 "disabled" => field && has("disabled"),
                 "enabled" => field && !has("disabled"),
                 "link" => dom.tag(id) == "a" && has("href"),
@@ -679,7 +697,7 @@ fn part(p: &Part, dom: &Dom, id: Id, env: &Env) -> bool {
                 "target" => env.target.is_some() && dom.attr(id, "id") == env.target.as_deref(),
                 "required" => has("required"),
                 "optional" => field && !has("required"),
-                "placeholder-shown" => has("placeholder") && dom.attr(id, "value").unwrap_or("").is_empty(),
+                "placeholder-shown" => has("placeholder") && dom.value(id).is_empty(),
                 "read-write" => matches!(dom.tag(id), "input" | "textarea") && !has("readonly"),
                 "read-only" => !matches!(dom.tag(id), "input" | "textarea") || has("readonly"),
                 _ => true,

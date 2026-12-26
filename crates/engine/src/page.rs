@@ -6,7 +6,7 @@ use crate::dom::{Dom, Id, ROOT};
 use crate::font::Fonts;
 use crate::image;
 use crate::layout::{Frag, Layout};
-use crate::paint::{self, Cache, Cmd, Hit, Painter, Scroll};
+use crate::paint::{self, Area, Cache, Cmd, Hit, Painter, Scroll};
 use crate::raster::{Pixmap, Rect};
 use crate::style::{Style, Styler};
 use crate::svg;
@@ -61,6 +61,13 @@ pub struct Page {
     pub frag: Option<Frag>,
     pub cmds: Vec<Cmd>,
     pub uses_hover: bool,
+    /// Stand des Dokuments, zu dem das Layout gehört
+    laid: Option<(u64, u64)>,
+    /// Steigt, wenn sich Bilder, Regeln oder Fenster ändern.
+    pub change: u64,
+    parsed: HashMap<Id, (String, Rc<Sheet>)>,
+    styler: Option<(Vec<Rc<Sheet>>, (f32, f32, bool), Rc<Styler>)>,
+    areas: Option<HashMap<Id, Area>>,
     asked: HashSet<Need>,
     cache: Cache,
 }
@@ -68,11 +75,20 @@ pub struct Page {
 impl Page {
     pub fn new(html: &str, width: f32, height: f32) -> Page {
         let env = Env { width, height, ..Env::default() };
-        Page { dom: crate::html::parse(html), env, scale: 1.0, scroll: Scroll::default(), images: HashMap::new(), sheets: HashMap::new(), extra: Vec::new(), styles: HashMap::new(), frag: None, cmds: Vec::new(), uses_hover: false, asked: HashSet::new(), cache: Cache::default() }
+        Page { dom: crate::html::parse(html), env, scale: 1.0, scroll: Scroll::default(), images: HashMap::new(), sheets: HashMap::new(), extra: Vec::new(), styles: HashMap::new(), frag: None, cmds: Vec::new(), uses_hover: false, laid: None, change: 0, parsed: HashMap::new(), styler: None, areas: None, asked: HashSet::new(), cache: Cache::default() }
     }
 
     /// Alle Stylesheets in der Reihenfolge des Dokuments; Importe stehen vor dem Rest.
-    fn collect_sheets(&self) -> Vec<Rc<Sheet>> {
+    fn collect_sheets(&mut self) -> Vec<Rc<Sheet>> {
+        // Eingebettete Regeln nur neu lesen, wenn sich ihr Text geändert hat
+        let inline: Vec<Id> = self.dom.descendants(ROOT).filter(|n| self.dom.tag(*n) == "style").collect();
+        for n in inline {
+            let text = self.dom.text(n) + self.dom.attr(n, "%css").unwrap_or("");
+            if self.parsed.get(&n).is_none_or(|p| p.0 != text) {
+                let s = Rc::new(css::parse(&text));
+                self.parsed.insert(n, (text, s));
+            }
+        }
         let mut out = Vec::new();
         fn add(p: &Page, s: &Rc<Sheet>, out: &mut Vec<Rc<Sheet>>, depth: usize) {
             for i in &s.imports {
@@ -84,7 +100,11 @@ impl Page {
         }
         for n in self.dom.descendants(ROOT) {
             match self.dom.tag(n) {
-                "style" if self.dom.attr(n, "media").is_none_or(|m| css::media(&m.to_ascii_lowercase(), &self.env)) => add(self, &Rc::new(css::parse(&self.dom.text(n))), &mut out, 0),
+                "style" if self.dom.attr(n, "disabled").is_none() && self.dom.attr(n, "media").is_none_or(|m| css::media(&m.to_ascii_lowercase(), &self.env)) => {
+                    if let Some(s) = self.parsed.get(&n) {
+                        add(self, &s.1, &mut out, 0);
+                    }
+                }
                 "link" => {
                     if let Some(Some(s)) = self.link(n).and_then(|h| self.sheets.get(h)) {
                         add(self, s, &mut out, 0);
@@ -104,15 +124,58 @@ impl Page {
         self.dom.attr(n, "href").filter(|_| on && fits)
     }
 
+    /// Regeln, die nur in einem Schattenbaum gelten; `:host` trifft den Wirt und kommt zu den allgemeinen Regeln.
+    fn shadow_sheets(&mut self) -> (HashMap<Id, Rc<Styler>>, Vec<Rc<Sheet>>) {
+        let (mut inner, mut outer) = (HashMap::new(), Vec::new());
+        for (h, r) in self.dom.hosts() {
+            if !self.dom.connected(h) {
+                continue;
+            }
+            let mut list = Vec::new();
+            for n in self.dom.descendants(r).collect::<Vec<_>>() {
+                match self.dom.tag(n) {
+                    "style" => {
+                        let text = self.dom.text(n) + self.dom.attr(n, "%css").unwrap_or("");
+                        let key = (n, text);
+                        if self.parsed.get(&n).is_none_or(|p| p.0 != key.1) {
+                            let s = Rc::new(css::parse(&key.1));
+                            self.parsed.insert(n, (key.1, s));
+                        }
+                        list.push(self.parsed[&n].1.clone());
+                        if self.parsed[&n].0.contains(":host") {
+                            let mark = format!("[%host=\"{h}\"]");
+                            let text = self.parsed[&n].0.replace(":host(", &format!("{mark}:is(")).replace(":host", &mark);
+                            let mut s = css::parse(&text);
+                            s.rules.retain(|r| r.selector.is_host());
+                            outer.push(Rc::new(s));
+                        }
+                    }
+                    "link" => list.extend(self.link(n).and_then(|u| self.sheets.get(u)).and_then(|s| s.clone())),
+                    _ => {}
+                }
+            }
+            inner.insert(r, Rc::new(Styler::new(&list, &self.env)));
+        }
+        (inner, outer)
+    }
+
     /// Rechnet Regeln und Layout neu und meldet, was noch fehlt.
     pub fn update(&mut self, fonts: &Fonts) -> Vec<Need> {
-        let sheets = self.collect_sheets();
-        let plain: Vec<Sheet> = sheets.iter().map(|s| (**s).clone()).collect();
-        let styler = Styler::new(&plain, &self.env);
+        let (shadows, hosts) = if self.dom.hosts().is_empty() { Default::default() } else { self.shadow_sheets() };
+        let mut sheets = hosts;
+        sheets.extend(self.collect_sheets());
+        let view = (self.env.width, self.env.height, self.env.dark);
+        let same = self.styler.as_ref().is_some_and(|s| s.1 == view && s.0.len() == sheets.len() && s.0.iter().zip(&sheets).all(|(a, b)| Rc::ptr_eq(a, b)));
+        if !same {
+            self.styler = Some((sheets.clone(), view, Rc::new(Styler::new(&sheets, &self.env))));
+        }
+        let Some((_, _, styler)) = self.styler.clone() else { return Vec::new() };
+        self.laid = Some((self.dom.version, self.change));
         self.uses_hover = styler.hover;
         let images = &self.images;
         let sizes = |u: &str| images.get(u).and_then(|i| i.as_ref()).map(|i| i.size);
         let mut b = Builder::new(&self.dom, &styler, &self.env, &sizes);
+        b.shadows = shadows;
         let root = b.build();
         self.styles = std::mem::take(&mut b.styles);
         self.frag = root.map(|r| Layout { fonts, view: (self.env.width, self.env.height) }.document(&r));
@@ -121,12 +184,12 @@ impl Page {
         self.replan();
         // Noch nie angefragte Dateien
         let mut need = Vec::new();
-        for n in self.dom.descendants(ROOT) {
+        for n in self.dom.descendants(ROOT).chain(self.dom.hosts().into_iter().flat_map(|h| self.dom.descendants(h.1)).collect::<Vec<_>>()) {
             if let ("link", Some(h)) = (self.dom.tag(n), self.link(n)) {
                 need.push(Need::Sheet(h.into()));
             }
             let src = match self.dom.tag(n) {
-                "img" => self.dom.attr(n, "src"),
+                "img" => self.dom.picture(n),
                 "input" if self.dom.attr(n, "type") == Some("image") => self.dom.attr(n, "src"),
                 "video" => self.dom.attr(n, "poster"),
                 _ => None,
@@ -172,6 +235,10 @@ impl Page {
         out
     }
 
+    pub fn page_size(&self) -> (f32, f32) {
+        self.frag.as_ref().map_or((0.0, 0.0), |f| (f.reach.0.max(f.w), f.reach.1.max(f.h)))
+    }
+
     pub fn page_height(&self) -> f32 {
         self.frag.as_ref().map_or(0.0, |f| f.reach.1.max(f.h))
     }
@@ -183,7 +250,20 @@ impl Page {
 
     /// Nach dem Scrollen reicht eine neue Zeichenliste.
     pub fn replan(&mut self) {
+        self.areas = None;
         self.cmds = self.frag.as_ref().map_or_else(Vec::new, |f| paint::plan(f, &self.scroll, (self.env.width, self.env.height), self.scale));
+    }
+
+    /// Passt das Layout noch zum Dokument?
+    pub fn is_fresh(&self) -> bool {
+        self.laid == Some((self.dom.version, self.change))
+    }
+
+    pub fn area(&mut self, id: Id) -> Option<&Area> {
+        if self.areas.is_none() {
+            self.areas = self.frag.as_ref().map(|f| paint::areas(f, &self.scroll, (self.env.width, self.env.height)));
+        }
+        self.areas.as_ref()?.get(&id)
     }
 
     pub fn paint(&self, fonts: &Fonts, out: &mut Pixmap) {

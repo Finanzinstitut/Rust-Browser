@@ -3,12 +3,12 @@
 mod ast;
 mod compile;
 mod date;
-mod lib;
+pub mod lib;
 mod names;
 mod parse;
 mod regex;
 mod text;
-mod vm;
+pub mod vm;
 
 pub use names::{Names, PropKey};
 pub use text::{number_text, parse_number, Text};

@@ -2146,7 +2146,7 @@ mod tests {
         let dom = crate::html::parse(&format!("<style>body{{margin:0;font:10px/20px sans-serif}}</style>{html}"));
         let env = Env { width: 800.0, height: 600.0, ..Env::default() };
         let sheets: Vec<_> = dom.descendants(ROOT).filter(|n| dom.tag(*n) == "style").map(|n| css::parse(&dom.text(n))).collect();
-        let styler = Styler::new(&sheets, &env);
+        let styler = Styler::new(&sheets.iter().cloned().map(Rc::new).collect::<Vec<_>>(), &env);
         let sizes = |u: &str| (u == "b.png").then_some((100.0, 50.0));
         let root = Builder::new(&dom, &styler, &env, &sizes).build().unwrap();
         thread_local!(static FONTS: Fonts = Fonts::default());

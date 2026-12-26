@@ -1322,7 +1322,7 @@ pub struct Styler {
 }
 
 impl Styler {
-    pub fn new(sheets: &[Sheet], env: &Env) -> Styler {
+    pub fn new(sheets: &[Rc<Sheet>], env: &Env) -> Styler {
         thread_local!(static BASE: Rc<Sheet> = Rc::new(css::parse(include_str!("grund.css"))));
         let mut s = Styler::default();
         BASE.with(|b| s.add(b, env, false));
@@ -1550,7 +1550,7 @@ mod tests {
         let dom = crate::html::parse(html);
         let env = Env { width: 1000.0, height: 800.0, ..Env::default() };
         let sheets: Vec<Sheet> = dom.descendants(ROOT).filter(|n| dom.tag(*n) == "style").map(|n| css::parse(&dom.text(n))).collect();
-        let styler = Styler::new(&sheets, &env);
+        let styler = Styler::new(&sheets.iter().cloned().map(Rc::new).collect::<Vec<_>>(), &env);
         let target = dom.by_id(id).unwrap();
         let mut path: Vec<Id> = dom.ancestors(target).filter(|a| *a != ROOT).collect();
         path.reverse();

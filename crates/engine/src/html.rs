@@ -444,6 +444,7 @@ fn named(name: &str) -> Option<&'static str> {
 /// Schreibt den Inhalt eines Knotens wieder als HTML, z. B. für `innerHTML`.
 pub fn serialize(dom: &Dom, id: Id) -> String {
     let mut out = String::new();
+    let id = dom.content(id).unwrap_or(id);
     for &c in &dom.node(id).children {
         outer(dom, c, &mut out);
     }
@@ -459,7 +460,7 @@ pub fn outer(dom: &Dom, id: Id, out: &mut String) {
         Kind::Comment(t) => out.push_str(&format!("<!--{t}-->")),
         Kind::Element { tag, attrs } => {
             out.push_str(&format!("<{tag}"));
-            for (k, v) in attrs {
+            for (k, v) in attrs.iter().filter(|a| !a.0.starts_with('%')) {
                 out.push_str(&format!(" {k}=\"{}\"", v.replace('&', "&amp;").replace('\u{a0}', "&nbsp;").replace('"', "&quot;")));
             }
             out.push('>');

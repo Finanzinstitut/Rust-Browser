@@ -381,6 +381,8 @@ enum Exit {
 pub struct Protos {
     pub object: Option<Ref>,
     pub function: Option<Ref>,
+    /// `async`, Generator und beides zusammen
+    pub special: [Option<Ref>; 3],
     pub array: Option<Ref>,
     pub arguments: Option<Ref>,
     pub string: Option<Ref>,
@@ -433,6 +435,8 @@ pub struct Vm {
     letters: Vec<Rc<Text>>,
     unhandled: Vec<Ref>,
     pub page: Page,
+    pub web: crate::web::Web,
+    pub selectors: HashMap<String, Vec<crate::css::Selector>>,
     pub seed: u64,
     /// Abstand der Ortszeit zur Weltzeit in Minuten
     pub zone: fn(f64) -> f64,
@@ -445,7 +449,7 @@ impl Vm {
         let mut vm = Vm {
             heap: Vec::new(), free: Vec::new(), names: Names::default(), global: Ref(0), lexicals: FastMap::default(), protos: Protos::default(),
             jobs: VecDeque::new(), depth: 0, ticks: 0, limit: None, dead: false, stack: Vec::new(), templates: HashMap::new(), modules: HashMap::new(),
-            current: None, roots: HashMap::new(), nodes: HashMap::new(), fresh: 0, errors: Vec::new(), letters: (0..128u8).map(|c| Rc::new(Text::new((c as char).to_string()))).collect(), unhandled: Vec::new(), page, seed: 0, zone: super::date::local,
+            current: None, roots: HashMap::new(), nodes: HashMap::new(), fresh: 0, errors: Vec::new(), letters: (0..128u8).map(|c| Rc::new(Text::new((c as char).to_string()))).collect(), unhandled: Vec::new(), page, web: crate::web::Web::new(crate::url::Url::default(), Rc::new(crate::font::Fonts::default()), Box::new(crate::web::NoHost)), selectors: HashMap::new(), seed: 0, zone: super::date::local,
         };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
         vm.seed = now | 1;
@@ -517,11 +521,13 @@ impl Vm {
             todo.push(f.me);
         };
         let p = self.protos;
+        todo.extend(p.special.into_iter().flatten());
         todo.extend([p.object, p.function, p.array, p.arguments, p.string, p.number, p.boolean, p.symbol, p.error, p.iter, p.generator, p.async_generator, p.promise, p.regex, p.date, p.map, p.set, p.buffer].into_iter().flatten());
         todo.push(self.global);
         self.lexicals.values().chain(self.roots.values()).for_each(|v| val(v, &mut todo));
         todo.extend(self.nodes.values().copied().chain(self.templates.values().map(|t| t.1)).chain(self.unhandled.iter().copied()));
         todo.extend(self.modules.values().flat_map(|m| m.promise.into_iter().chain([m.ns])));
+        todo.extend(self.web.imports.iter().map(|i| i.2));
         for j in &self.jobs {
             val(&j.0, &mut todo);
             val(&j.1, &mut todo);
@@ -895,7 +901,37 @@ impl Vm {
             }
             match self.heap[r.0 as usize].proto {
                 Some(p) => r = p,
-                None => return Ok(Val::Undef),
+                None => return self.named(start, k),
+            }
+        }
+    }
+
+    /// `form.feldname` und `document.formname`
+    fn named(&mut self, start: Ref, k: PropKey) -> Res {
+        let Kind::Node(id) = self.o(start).kind else { return Ok(Val::Undef) };
+        let dom = &self.page.dom;
+        if id != 0 && dom.tag(id) != "form" {
+            return Ok(Val::Undef);
+        }
+        let name = self.names.text(k);
+        let fits = |n: &usize| dom.is_element(*n) && matches!(dom.tag(*n), "input" | "select" | "textarea" | "button" | "form" | "img" | "output" | "fieldset") && (dom.attr(*n, "name") == Some(&*name) || dom.attr(*n, "id") == Some(&*name));
+        let found: Vec<usize> = dom.descendants(id).filter(|n| fits(n) && (id != 0 || matches!(dom.tag(*n), "form" | "img"))).collect();
+        match found[..] {
+            [] => Ok(Val::Undef),
+            [n] => self.wrap(n),
+            _ => {
+                // Gleichnamige Felder kommen als Liste, etwa Auswahlknöpfe.
+                let l = found.into_iter().map(|n| self.wrap(n)).collect::<Res<Vec<_>>>()?;
+                let on = l.iter().find(|v| matches!(v, Val::Obj(r) if matches!(self.o(*r).kind, Kind::Node(n) if self.page.dom.checked(n)))).cloned();
+                let value = match &on {
+                    Some(v) => self.get_s(v, "value")?,
+                    None => "".into(),
+                };
+                let l = self.array(l);
+                if let Val::Obj(r) = l {
+                    self.put_s(r, "value", value);
+                }
+                Ok(l)
             }
         }
     }
@@ -1926,11 +1962,20 @@ impl Vm {
         self.call(&f.into(), &g, &[])
     }
 
+    fn fn_proto(&self, p: &Proto) -> Option<Ref> {
+        match (p.is_async, p.is_gen) {
+            (false, false) => self.protos.function,
+            (true, false) => self.protos.special[0],
+            (false, true) => self.protos.special[1],
+            _ => self.protos.special[2],
+        }
+    }
+
     pub fn new_function(&mut self, params: &str, body: &str, head: &str) -> Res {
         let src: Rc<str> = format!("({head} anonymous({params}\n) {{\n{body}\n}})").into();
         let p = super::parse::function(&src).and_then(|f| compile::function(&f, src.clone(), &mut self.names));
         match p {
-            Ok(p) => Ok(Val::Obj(self.alloc(self.protos.function, Kind::Func(Box::new(Closure { proto: p, ups: Rc::new([]), home: None, fields: None }))))),
+            Ok(p) => Ok(Val::Obj(self.alloc(self.fn_proto(&p), Kind::Func(Box::new(Closure { proto: p, ups: Rc::new([]), home: None, fields: None }))))),
             Err(e) => Err(self.error("SyntaxError", &e)),
         }
     }
@@ -2650,7 +2695,8 @@ impl Vm {
                         (true, Some(Val::Cell(c))) => c.clone(),
                         _ => f.ups[*i as usize].clone(),
                     }).collect();
-                    push!(Val::Obj(self.alloc(self.protos.function, Kind::Func(Box::new(Closure { proto, ups, home: None, fields: None })))));
+                    let kin = self.fn_proto(&proto);
+                    push!(Val::Obj(self.alloc(kin, Kind::Func(Box::new(Closure { proto, ups, home: None, fields: None })))));
                 }
                 Op::NewArray(_) => push!(self.array(Vec::new())),
                 Op::Push => {

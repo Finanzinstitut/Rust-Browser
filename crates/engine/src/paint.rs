@@ -313,6 +313,140 @@ pub fn hit(cmds: &[Cmd], x: f32, y: f32) -> Option<Hit> {
     })
 }
 
+/// Lage und Maße eines Elements im Fenster, für Skripte
+#[derive(Clone, Debug)]
+pub struct Area {
+    pub rects: Vec<Rect>,
+    pub border: [f32; 4],
+    pub padding: [f32; 4],
+    /// Maße ohne Drehung und Vergrößerung
+    pub size: (f32, f32),
+    pub reach: (f32, f32),
+}
+
+impl Area {
+    pub fn all(&self) -> Rect {
+        self.rects.iter().copied().reduce(|a, b| a.join(&b)).unwrap_or_default()
+    }
+}
+
+/// Die Lage aller Elemente, auch der unsichtbaren.
+pub fn areas(page: &Frag, scroll: &Scroll, view: (f32, f32)) -> HashMap<Id, Area> {
+    fn go(w: &Walk, f: &Frag, p: &Place, up: Option<Id>, out: &mut HashMap<Id, Area>) {
+        let q = w.inner(f, p);
+        for c in &f.children {
+            let r = w.enter(c, &q);
+            if let Some(n) = c.node.filter(|n| Some(*n) != up) {
+                let rect = r.m.rect(&Rect::new(0.0, 0.0, c.w, c.h));
+                out.entry(n).or_insert_with(|| Area { rects: Vec::new(), border: c.border, padding: c.padding, size: (c.w, c.h), reach: c.reach }).rects.push(rect);
+            }
+            go(w, c, &r, c.node.or(up), out);
+        }
+    }
+    let area = Rect::new(0.0, 0.0, view.0, view.1);
+    let bound = Rc::new(Bound { rect: area, round: Vec::new() });
+    let w = Walk { out: Vec::new(), scroll, view: area, done: None };
+    let p = Place { m: Matrix::shift(-scroll.page.0, -scroll.page.1), bound: bound.clone(), outer: bound, back: None, port: (0.0, view.1), end: f32::MAX };
+    let mut out = HashMap::new();
+    go(&w, page, &p, None, &mut out);
+    out
+}
+
+/// Ein Stück Text auf dem Bildschirm: Element, Text und Lage der Zeichen
+fn line(c: &Cmd) -> Option<(Id, &Rc<str>, &[Glyph], f32, f32)> {
+    match (&c.draw, c.node) {
+        (Draw::Text { w, h, text, glyphs, .. }, Some(n)) if c.style.visible => Some((n, text, glyphs, *w, *h)),
+        _ => None,
+    }
+}
+
+/// Der nächste Text zu einem Punkt: Nummer in der Liste und Zeichen darin.
+pub fn nearest(cmds: &[Cmd], x: f32, y: f32, node: Option<Id>) -> Option<(usize, usize)> {
+    let mut best: Option<(f32, usize, usize)> = None;
+    for (i, c) in cmds.iter().enumerate() {
+        let Some((n, _, glyphs, w, h)) = line(c) else { continue };
+        if glyphs.is_empty() || node.is_some_and(|k| k != n) {
+            continue;
+        }
+        let Some((lx, ly)) = c.m.invert().map(|m| m.at(x, y)) else { continue };
+        let (dx, dy) = ((-lx).max(lx - w).max(0.0), (-ly).max(ly - h).max(0.0));
+        let far = dx + dy * 20.0;
+        if best.is_none_or(|b| far < b.0) {
+            let at = glyphs.iter().enumerate().take_while(|(i, g)| (g.x + glyphs.get(i + 1).map_or(w, |n| n.x)) / 2.0 < lx).count();
+            best = Some((far, i, at));
+        }
+    }
+    best.map(|b| (b.1, b.2))
+}
+
+fn part(c: &Cmd, from: usize, to: usize) -> Option<Rect> {
+    let (_, _, glyphs, w, h) = line(c)?;
+    let at = |i: usize| glyphs.get(i).map_or(w, |g| g.x);
+    (to > from).then(|| c.m.rect(&Rect { x0: at(from), y0: 0.0, x1: at(to), y1: h }).cut(&c.bound.rect))
+}
+
+/// Kästen und Text zwischen zwei Stellen aus [`nearest`]
+pub fn selected(cmds: &[Cmd], a: (usize, usize), b: (usize, usize)) -> (Vec<Rect>, String) {
+    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+    let (mut rects, mut text, mut bottom) = (Vec::new(), String::new(), None);
+    for (i, c) in cmds.iter().enumerate().take(b.0 + 1).skip(a.0) {
+        let Some((_, t, glyphs, _, _)) = line(c) else { continue };
+        let from = if i == a.0 { a.1 } else { 0 };
+        let to = if i == b.0 { b.1 } else { glyphs.len() };
+        let Some(r) = part(c, from, to) else { continue };
+        if bottom.is_some_and(|b: f32| r.y0 > b - r.h() * 0.3) && !text.ends_with('\n') {
+            text.truncate(text.trim_end().len());
+            text.push('\n');
+        }
+        bottom = Some(r.y1);
+        text.extend(t.chars().skip(from).take(to - from).filter(|c| *c != '\u{200b}'));
+        rects.push(r);
+    }
+    (rects, text)
+}
+
+/// Zeilen eines Feldes: Nummer in der Liste, erstes und letztes Zeichen im Inhalt
+fn rows(cmds: &[Cmd], node: Id, full: &[char]) -> Vec<(usize, usize, usize)> {
+    let (mut out, mut pos) = (Vec::new(), 0);
+    for (i, c) in cmds.iter().enumerate() {
+        let Some((n, t, ..)) = line(c) else { continue };
+        let t: Vec<char> = t.chars().collect();
+        if n != node || t.is_empty() {
+            continue;
+        }
+        while pos < full.len() && !full[pos..].starts_with(&t) {
+            pos += 1;
+        }
+        if pos < full.len() {
+            out.push((i, pos, pos + t.len()));
+            pos += t.len();
+        }
+    }
+    out
+}
+
+/// Senkrechter Strich vor dem Zeichen `at` eines Feldes und dessen Farbe
+pub fn caret(cmds: &[Cmd], node: Id, full: &[char], at: usize) -> Option<(Rect, Color)> {
+    let rows = rows(cmds, node, full);
+    let (i, from, to) = *rows.iter().rev().find(|r| r.1 <= at)?;
+    let (_, _, glyphs, w, h) = line(&cmds[i])?;
+    // Hinter einem Umbruch ohne Text steht die Marke eine Zeile tiefer.
+    let down = full[to.min(at)..at].iter().filter(|c| **c == '\n').count();
+    let x = if down > 0 { 0.0 } else { glyphs.get(at.min(to) - from).map_or(w, |g| g.x) };
+    let y = down as f32 * h;
+    Some((cmds[i].m.rect(&Rect { x0: x, y0: y, x1: x, y1: y + h }), cmds[i].style.color))
+}
+
+pub fn marked(cmds: &[Cmd], node: Id, full: &[char], a: usize, b: usize) -> Vec<Rect> {
+    rows(cmds, node, full).into_iter().filter_map(|(i, from, to)| part(&cmds[i], a.max(from) - from, b.min(to).max(from) - from)).collect()
+}
+
+/// Zeichen im Inhalt eines Feldes unter dem Zeiger
+pub fn offset(cmds: &[Cmd], node: Id, full: &[char], x: f32, y: f32) -> Option<usize> {
+    let (i, at) = nearest(cmds, x, y, Some(node))?;
+    rows(cmds, node, full).into_iter().find(|r| r.0 == i).map(|r| r.1 + at)
+}
+
 /// Alle Lagen eines Elements im Fenster, zusammengefasst.
 pub fn bounds(cmds: &[Cmd], node: Id) -> Option<Rect> {
     let all = cmds.iter().filter(|c| c.node == Some(node)).filter_map(|c| match &c.draw {

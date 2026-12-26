@@ -738,6 +738,26 @@ fn functions(vm: &mut Vm) {
         let body = l.pop().unwrap_or_default();
         vm.new_function(&l.join(","), &body, "function")
     });
+    macro_rules! special {
+        ($i:literal, $name:literal, $head:literal) => {{
+            let q = vm.alloc(Some(p), Kind::Plain);
+            let c = vm.native($name, 1, |vm, a| {
+                let mut l = a.list.iter().map(|v| vm.string(v)).collect::<Res<Vec<_>>>()?;
+                let body = l.pop().unwrap_or_default();
+                vm.new_function(&l.join(","), &body, $head)
+            });
+            if let Kind::Native { new, .. } = &mut vm.m(c).kind {
+                *new = true;
+            }
+            vm.m(c).props.put(PROTOTYPE, Slot::Val(q.into()), 0);
+            vm.put_hidden(q, CONSTRUCTOR, c.into());
+            vm.put_hidden(q, TO_STRING_TAG, $name.into());
+            vm.protos.special[$i] = Some(q);
+        }};
+    }
+    special!(0, "AsyncFunction", "async function");
+    special!(1, "GeneratorFunction", "function*");
+    special!(2, "AsyncGeneratorFunction", "async function*");
     vm.method(p, "call", 1, |vm, a| vm.call(a.this, &a[0], a.list.get(1..).unwrap_or(&[])));
     vm.method(p, "apply", 2, |vm, a| {
         let l = vm.elems(&a[1])?;

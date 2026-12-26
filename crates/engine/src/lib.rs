@@ -14,4 +14,7 @@ pub mod paint;
 pub mod raster;
 pub mod style;
 pub mod svg;
+pub mod tab;
+pub mod url;
 pub mod value;
+pub mod web;

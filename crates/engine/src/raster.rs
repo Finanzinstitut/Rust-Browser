@@ -11,7 +11,7 @@ pub struct Pixmap {
 }
 
 /// Rechteck in Bildpunkten: links, oben, rechts, unten.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
     pub x0: f32,
     pub y0: f32,
