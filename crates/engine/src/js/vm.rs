@@ -1149,6 +1149,10 @@ impl Vm {
     }
 
     pub fn set_ref(&mut self, start: Ref, k: PropKey, v: Val, this: &Val) -> Res<()> {
+        if k == PROTOTYPE && matches!(self.o(start).kind, Kind::Func(_)) && self.o(start).props.get(k).is_none() {
+            // Das eigene `prototype` entsteht erst auf Nachfrage und verdeckt sonst nicht das geerbte, unveränderliche.
+            self.exotic(start, k);
+        }
         let mut r = start;
         loop {
             let o = &mut self.heap[r.0 as usize];

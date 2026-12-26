@@ -295,10 +295,11 @@ fn carries(dom: &Dom, id: Id, code: u32) -> bool {
 }
 
 /// Vergleicht den weitergeführten Stand mit einem von Grund auf gerechneten. Nur für Prüfungen.
-pub fn differs(dom: &Dom, a: &Rc<Node>, b: &Rc<Node>, loose: &std::collections::HashSet<Id>, path: &str) -> Option<String> {
+pub fn differs(dom: &Dom, a: &Rc<Node>, b: &Rc<Node>, loose: &std::collections::HashSet<Id>, above: bool, path: &str) -> Option<String> {
     let name = |n: &Node| n.id.map_or("-".into(), |i| format!("{}{}{}", dom.tag(i), dom.attr(i, "id").map_or(String::new(), |i| format!("#{i}")), dom.attr(i, "class").map_or(String::new(), |c| format!(".{c}"))));
     let path = format!("{path} > {}", name(a));
-    let moving = a.id.is_some_and(|i| loose.contains(&i) || dom.ancestors(i).any(|p| loose.contains(&p)));
+    // Kästen ohne eigenes Element bewegen sich mit dem Kasten darüber.
+    let moving = a.id.map_or(above, |i| loose.contains(&i) || dom.ancestors(i).any(|p| loose.contains(&p)));
     if (a.id, &a.kind, &a.marker, a.span) != (b.id, &b.kind, &b.marker, b.span) {
         return Some(format!("{path}: anderer Kasten {:?} statt {:?} {}", a.kind, b.kind, name(b)));
     }
@@ -310,5 +311,5 @@ pub fn differs(dom: &Dom, a: &Rc<Node>, b: &Rc<Node>, loose: &std::collections::
     if a.children.len() != b.children.len() {
         return Some(format!("{path}: {:?} statt {:?}", a.children.iter().map(|c| name(c)).collect::<Vec<_>>(), b.children.iter().map(|c| name(c)).collect::<Vec<_>>()));
     }
-    a.children.iter().zip(&b.children).find_map(|(a, b)| differs(dom, a, b, loose, &path))
+    a.children.iter().zip(&b.children).find_map(|(a, b)| differs(dom, a, b, loose, moving, &path))
 }

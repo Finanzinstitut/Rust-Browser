@@ -55,6 +55,12 @@ fn classes() {
       const b=new B; b.q=1; out.push(A.s,b.x,b.k1,b.y,b.z,b.m(),b.p,A.has(b),A.has({}),b instanceof A,Object.keys(b),B.name,typeof B)", "A!|2|v|5|priv|Bpriv|10|true|false|true|[\"x\",\"k1\",\"y\",\"z\",\"q\"]|B|function");
     check("class E extends Error{constructor(m){super(m);this.name='E'}} try{throw new E('oh')}catch(e){out.push(e instanceof E, e instanceof Error, String(e), e.message)} class L extends Array{sum(){return this.reduce((a,b)=>a+b,0)}} const l=new L; l.push(1,2,3); out.push(l.sum(), l.length, Array.isArray(l))", "true|true|E: oh|oh|6|3|true");
     check("class C{static #n=0; static{C.#n=5} static g=()=>this.#n} out.push(C.g()); const D=class{}; out.push(D.name, new D().constructor===D); class F extends C{} out.push(F.g(), Object.getPrototypeOf(F)===C)", "5|D|true|5|true");
+    // So hüllt YouTube die eingebauten Klassen ein: Das eigene `prototype` muss das geerbte verdecken.
+    check("class A{} function b(){return new A} b.__proto__=A; b.prototype=A.prototype; out.push(b.prototype===A.prototype, new A instanceof b, b() instanceof b)", "true|true|true");
+    check("function A(){} A.prototype={x:1}; const f=(o,k,d)=>{try{Object.defineProperty(o,k,d);return 1}catch(e){return e.message}}; const g=()=>1, o={};
+      out.push(f(A,'prototype',{writable:false}), f(A,'prototype',{writable:false}), f(A,'prototype',{value:1}), new A().x, f(A,'prototype',{enumerable:true}));
+      out.push(f(o,'a',{get:g}), f(o,'a',{get:g}), f(o,'a',{get(){}}), f(o,'a',{value:1}), o.a, f(o,'b',{value:NaN}), f(o,'b',{value:NaN}), f(o,'b',{writable:true}))",
+      "1|1|Cannot redefine property: prototype|1|Cannot redefine property: prototype|1|1|Cannot redefine property: a|Cannot redefine property: a|1|1|1|Cannot redefine property: b");
 }
 
 #[test]

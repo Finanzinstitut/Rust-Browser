@@ -464,13 +464,31 @@ fn define(vm: &mut Vm, r: Ref, k: PropKey, d: &Val) -> Res<bool> {
         return vm.call(&trap, &h, &[t.into(), k, d.clone()]).map(|v| Vm::truthy(&v));
     }
     let old = vm.own(r, k);
-    if old.as_ref().is_some_and(|o| o.1 & CONFIG == 0 && !(o.1 & WRITE != 0 && matches!(o.0, Slot::Val(_)))) {
-        // Gleicher Wert noch einmal ist erlaubt, alles andere nicht.
-        let v = vm.get(d, VALUE)?;
-        if matches!(&old, Some((Slot::Val(o), _)) if Vm::same_value(o, &v, false)) {
+    if let Some((slot, had)) = old.as_ref().filter(|o| o.1 & CONFIG == 0) {
+        // Festgelegtes darf nur noch bestätigt werden; was nicht genannt ist, stört nicht. Schreibbares darf noch schreibgeschützt werden.
+        for (name, bit) in [(WRITABLE, WRITE), (ENUMERABLE, ENUM), (CONFIGURABLE, CONFIG)] {
+            if vm.has(*dr, name)? {
+                let want = Vm::truthy(&vm.get(d, name)?);
+                if want != (had & bit != 0) && (want || bit != WRITE) {
+                    return Ok(false);
+                }
+            }
+        }
+        for (name, first) in [(GET, true), (SET, false)] {
+            if vm.has(*dr, name)? {
+                let f = vm.get(d, name)?.obj();
+                if !matches!(slot, Slot::Acc(a, b) if f == if first { *a } else { *b }) {
+                    return Ok(false);
+                }
+            }
+        }
+        if had & WRITE == 0 {
+            if vm.has(*dr, VALUE)? {
+                let v = vm.get(d, VALUE)?;
+                return Ok(matches!(slot, Slot::Val(o) if Vm::same_value(o, &v, false)));
+            }
             return Ok(true);
         }
-        return Ok(false);
     }
     if old.is_none() && vm.o(r).fixed > 0 {
         return Ok(false);

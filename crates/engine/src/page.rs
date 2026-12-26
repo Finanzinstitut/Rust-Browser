@@ -297,7 +297,7 @@ impl Page {
             let mut b = Builder::new(&self.dom, &styler, &self.env, &sizes);
             b.shadows = shades;
             let wrong = match (&root, &b.build()) {
-                (Some(a), Some(b)) => crate::renew::differs(&self.dom, a, b, &self.motion.loose, ""),
+                (Some(a), Some(b)) => crate::renew::differs(&self.dom, a, b, &self.motion.loose, false, ""),
                 (a, b) => (a.is_some() != b.is_some()).then(|| "ganze Seite".into()),
             };
             if let Some(w) = wrong {
