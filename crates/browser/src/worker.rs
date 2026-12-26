@@ -63,7 +63,8 @@ pub enum News {
     Form(bool),
     /// Gerade abgeschickte Zugangsdaten
     Login { url: String, user: String, pass: String },
-    Call { id: u32, method: String, args: Value },
+    /// Aufruf einer eigenen Seite; `id` enthält auch die Nummer des Dokuments.
+    Call { id: u64, method: String, args: Value },
     /// Suche auf der Seite: Nummer und Anzahl der Treffer
     Found(usize, usize),
     /// Fortschritt eines Downloads: geladen und Größe
@@ -95,7 +96,7 @@ pub enum To {
     SelectAll,
     Fill { user: String, pass: String },
     Choose(Id, usize),
-    Answer(u32, Result<Value, String>),
+    Answer(u64, Result<Value, String>),
     Find(String, bool),
     /// Intern: Antworten aus dem Netz
     Page(u32, Box<Response>),
@@ -599,6 +600,7 @@ impl Worker {
         }
         self.checked = (0, Instant::now() - Duration::from_secs(1));
         self.tab = Some(t);
+        self.hover.clear();
         self.hold = Some(Instant::now() + Duration::from_millis(1200));
         self.serve();
         self.report();
@@ -606,6 +608,9 @@ impl Worker {
 
     /// Erfüllt, was die Seite sich wünscht.
     fn serve(&mut self) {
+        if let Some(t) = self.tab.as_mut().filter(|_| std::env::var_os("OXIDE_LOG").is_some()) {
+            t.vm.errors.drain(..).for_each(|e| eprintln!("{}: {e}", self.place.url));
+        }
         let Some(t) = &mut self.tab else { return };
         let asks = t.asks();
         let touched = self.touched.is_some_and(|x| x.elapsed() < Duration::from_secs(2));
@@ -667,6 +672,8 @@ impl Worker {
     /// Eingebaute Seiten sprechen direkt mit dem Kern; was die Oberfläche angeht, geht an sie.
     fn called(&mut self, id: u32, method: String, args: &str) {
         let args: Value = serde_json::from_str(args).unwrap_or_default();
+        // Jedes Dokument zählt neu; ohne seine Nummer bekäme das nächste Antworten auf fremde Fragen.
+        let id = u64::from(self.doc) << 32 | u64::from(id);
         if method.starts_with("ui_") {
             return self.tell(News::Call { id, method, args });
         }
@@ -878,8 +885,8 @@ impl Worker {
                 }
             }
             To::Answer(id, r) => {
-                if let Some(t) = &mut self.tab {
-                    t.called(id, r.map(|v| v.to_string()));
+                if let Some(t) = self.tab.as_mut().filter(|_| (id >> 32) as u32 == self.doc) {
+                    t.called(id as u32, r.map(|v| v.to_string()));
                 }
             }
             To::Find(text, back) => {

@@ -148,7 +148,18 @@ impl<'a> Canvas<'a> {
             all.insert(key, m.clone());
             m
         });
-        let at = Mask { x: m.x + b.x0.round() as i32, y: m.y + (b.y0 + down * self.s).round() as i32, ..(*m).clone() };
+        let mut at = Mask { x: m.x + b.x0.round() as i32, y: m.y + (b.y0 + down * self.s).round() as i32, ..(*m).clone() };
+        // Unter dem Kasten selbst liegt kein Schatten, sonst würde Glas darin schmutzig.
+        let inner = self.shape(r, radius);
+        for y in inner.y.max(at.y)..(inner.y + inner.height as i32).min(at.y + at.height as i32) {
+            let x0 = inner.x.max(at.x);
+            let n = ((inner.x + inner.width as i32).min(at.x + at.width as i32) - x0).max(0) as usize;
+            let from = (y - inner.y) as usize * inner.width + (x0 - inner.x) as usize;
+            let to = (y - at.y) as usize * at.width + (x0 - at.x) as usize;
+            for (d, s) in at.data[to..to + n].iter_mut().zip(&inner.data[from..from + n]) {
+                *d = (u16::from(*d) * (255 - u16::from(*s)) / 255) as u8;
+            }
+        }
         self.px.fill(&at, &self.clip, alpha(c, self.fade));
     }
 

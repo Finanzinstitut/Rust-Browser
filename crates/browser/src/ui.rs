@@ -59,7 +59,7 @@ pub enum Wish {
     Open(PathBuf),
     Folder(PathBuf),
     /// Datei zum Importieren wählen und an `picked` geben
-    Pick(u32, u32),
+    Pick(u32, u64),
     Install(Vec<u8>),
 }
 
@@ -599,6 +599,9 @@ impl Shell {
                 }
                 let title = if title.is_empty() && !url.starts_with("oxide:") { host(&url) } else { title };
                 (t.url, t.title, t.loading, t.back, t.next) = (url, title, loading, back, forward);
+                if moved {
+                    t.hover.clear();
+                }
                 if moved && front {
                     self.mark();
                     if self.card.as_ref().is_some_and(|c| matches!(c, Card::Shield { .. } | Card::Logins { .. })) {
@@ -634,7 +637,7 @@ impl Shell {
                 let r = self.stage();
                 let (x, y) = (r.x0 + rect.x0 / self.s, r.y0 + rect.y1 / self.s + 4.0);
                 let rows: Vec<Row> = items.into_iter().enumerate().map(|(i, (t, on))| Row { on, ..Row::new(if on { ic::CHECK } else { "" }, &t, "", Act::Choose(id, node, i)) }).collect();
-                let wide = rows.iter().map(|r| self.kit.line(&r.title, 14.0, 400).1).fold(rect.w() / self.s, |a, b| a.max(b + 60.0)).min(420.0);
+                let wide = rows.iter().map(|r| self.kit.line(&r.title, 14.0, 400).1).fold(rect.w() / self.s, |a, b| a.max(b + 80.0)).min(420.0);
                 let sel = rows.iter().position(|r| r.on);
                 self.menu = Some(Popup { rows, at: (x, y, wide), scroll: sel.map_or(0.0, |s| (s as f32 - 4.0).max(0.0) * 34.0), sel });
                 self.dirty = true;
@@ -780,7 +783,7 @@ impl Shell {
     }
 
     /// Wünsche der eingebauten Seiten
-    fn called(&mut self, tab: u32, call: u32, method: &str, a: &Value) -> Option<Result<Value, String>> {
+    fn called(&mut self, tab: u32, call: u64, method: &str, a: &Value) -> Option<Result<Value, String>> {
         let s = |k: &str| a[k].as_str().unwrap_or("").to_string();
         let ok = Some(Ok(Value::Null));
         match method {
@@ -842,7 +845,7 @@ impl Shell {
     }
 
     /// Gewählte Datei zum Importieren
-    pub fn picked(&mut self, tab: u32, call: u32, data: Option<Result<Vec<u8>, String>>) {
+    pub fn picked(&mut self, tab: u32, call: u64, data: Option<Result<Vec<u8>, String>>) {
         let to = self.tabs.iter().find(|t| t.id == tab).and_then(|t| t.remote.as_ref());
         let r = match data {
             None => Ok(Value::Null),
@@ -1746,10 +1749,11 @@ impl Shell {
         }
         // Rechts, links und unten bleibt nur ein schmaler Rand frei.
         let m = if self.max || self.full { 0 } else { (6.0 * self.s).ceil() as usize + 1 };
+        let deep = if m > 0 { (12.0 * self.s) as usize } else { 0 };
         let (w, h) = (out.width, out.height);
         for y in rows.min(h)..h {
             let row = &mut out.data[y * w..(y + 1) * w];
-            if y + m >= h || self.slide.x != 0.0 {
+            if y + m + deep >= h || self.slide.x != 0.0 {
                 row.fill(bg);
             } else {
                 row[..m.min(w)].fill(bg);
@@ -1952,8 +1956,8 @@ impl Shell {
                 let room = r.w() - 110.0;
                 let mut x = r.x0 + r.w() / 2.0 - (a + b).min(room) / 2.0;
                 if u.scheme == "http" {
-                    c.text("Nicht sicher", r.x0 + 40.0 + w - 32.0, y, 12.0, 600, k.bad, 80.0);
-                    x = x.max(r.x0 + 130.0);
+                    c.text("Nicht sicher", r.x0 + 40.0 + w - 32.0, y, 12.0, 600, k.bad, 100.0);
+                    x = x.max(r.x0 + 150.0);
                 }
                 c.text(&h, x, y, 14.0, 400, k.fg, room);
                 if a < room {
@@ -2263,7 +2267,10 @@ impl Shell {
 
     fn draw_toasts(&mut self, c: &mut Canvas) {
         let k = self.c();
-        let mut y = self.h - 96.0;
+        // Über der schwebenden Leiste, wenn sie unten steht und offen ist
+        let dock = self.dock_rect();
+        let low = if self.dock_open.x > 0.5 && dock.y1 > self.h - 110.0 { dock.y0 - 54.0 } else { self.h - 96.0 };
+        let mut y = low.min(self.h - 60.0);
         for (s, at) in self.toasts.clone().iter().rev() {
             let t = at.elapsed().as_secs_f32();
             let show = (t / 0.22).min(1.0).min(((3.6 - t) / 0.3).clamp(0.0, 1.0));
