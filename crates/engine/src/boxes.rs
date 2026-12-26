@@ -287,7 +287,10 @@ impl<'a> Builder<'a> {
                 style.display = if style.display == Display::Block { Display::Flex } else { Display::InlineFlex };
                 style.align_items = crate::style::Align::Center;
                 let t = text(&format!("\u{200b}{label}"), style);
-                let line = Node::new(Some(id), Rc::new(Style { display: Display::Block, ..style.child() }), Kind::Box, vec![t]);
+                // Rechts bleibt Platz für den Pfeil.
+                let mut line = Style { display: Display::Block, ..style.child() };
+                line.margin[1] = Len::px(18.0);
+                let line = Node::new(Some(id), Rc::new(line), Kind::Box, vec![t]);
                 Some((Kind::Box, vec![Rc::new(line)]))
             }
             "progress" | "meter" => {

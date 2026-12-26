@@ -220,14 +220,14 @@ impl<'a> Canvas<'a> {
     pub fn icon_wide(&mut self, d: &'static str, x: f32, y: f32, size: f32, wide: f32, c: Color, turn: f32) {
         let k = size * self.s / 24.0;
         let key = (d, k.to_bits(), wide.to_bits());
-        let p = self.kit.icons.borrow_mut().entry(key).or_insert_with(|| Rc::new(svg::path(d).apply(&Matrix::shift(-12.0, -12.0)).apply(&Matrix::scale(k, k)).stroke(wide * k, true))).clone();
+        let p = self.kit.icons.borrow_mut().entry(key).or_insert_with(|| Rc::new(svg::path_for(d, k).apply(&Matrix::shift(-12.0, -12.0)).apply(&Matrix::scale(k, k)).stroke(wide * k, true))).clone();
         let m = Matrix::shift(x * self.s, y * self.s).then(&Matrix::turn(turn));
         self.px.fill_path(&p.apply(&m), &self.clip, alpha(c, self.fade));
     }
 
     pub fn solid(&mut self, d: &'static str, x: f32, y: f32, size: f32, c: Color) {
         let k = size * self.s / 24.0;
-        let p = svg::path(d).apply(&Matrix::shift(-12.0, -12.0)).apply(&Matrix::scale(k, k)).apply(&Matrix::shift(x * self.s, y * self.s));
+        let p = svg::path_for(d, k).apply(&Matrix::shift(-12.0, -12.0)).apply(&Matrix::scale(k, k)).apply(&Matrix::shift(x * self.s, y * self.s));
         self.px.fill_path(&p, &self.clip, alpha(c, self.fade));
     }
 

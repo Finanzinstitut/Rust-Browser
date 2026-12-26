@@ -1170,7 +1170,7 @@ impl Shell {
             cmd(ic::FULL, "Vollbild", "F11", "full"),
             cmd(ic::GEAR, "Einstellungen", "", "oxide://einstellungen/"),
         ];
-        self.menu = Some(Popup { rows, at: (self.w - 326.0, HEAD - 4.0, 310.0), scroll: 0.0, sel: None });
+        self.menu = Some(Popup { rows, at: (self.w - 346.0, HEAD - 4.0, 330.0), scroll: 0.0, sel: None });
         self.dirty = true;
     }
 

@@ -638,7 +638,7 @@ impl Painter<'_> {
                 if *on && *r {
                     out.fill_path(&Path::rounded(&full.grow(-w * 0.3), &[w; 4]).apply(&c.m), clip, Color::WHITE);
                 } else if *on {
-                    let tick = Path { lines: vec![vec![(w * 0.22, h * 0.52), (w * 0.42, h * 0.72), (w * 0.78, h * 0.28)]] };
+                    let tick = Path::of(vec![vec![(w * 0.22, h * 0.52), (w * 0.42, h * 0.72), (w * 0.78, h * 0.28)]]);
                     out.fill_path(&tick.stroke(w * 0.13, true).apply(&c.m), clip, Color::WHITE);
                 }
             }
@@ -654,7 +654,7 @@ impl Painter<'_> {
         // Der kleine Pfeil an Auswahlfeldern
         if c.node.is_some_and(|n| self.dom.tag(n) == "select" && what.is_none()) && matches!(s.display, Display::Flex | Display::InlineFlex) && w > 24.0 && s.images.is_empty() {
             let (x, y) = (w - 14.0, h / 2.0);
-            let p = Path { lines: vec![vec![(x - 3.5, y - 2.0), (x, y + 2.0), (x + 3.5, y - 2.0)]] };
+            let p = Path::of(vec![vec![(x - 3.5, y - 2.0), (x, y + 2.0), (x + 3.5, y - 2.0)]]);
             out.fill_path(&p.stroke(1.5, true).apply(&c.m), clip, s.color);
         }
     }
@@ -781,7 +781,7 @@ impl Painter<'_> {
                 }
                 out.fill_rect(&r, clip, color(n));
             } else {
-                out.fill_path(&Path { lines: vec![q.to_vec()] }.apply(&c.m), clip, color(n));
+                out.fill_path(&Path::of(vec![q.to_vec()]).apply(&c.m), clip, color(n));
             }
         }
     }

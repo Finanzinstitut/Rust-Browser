@@ -53,26 +53,38 @@ fn open(sealed: &[u8], key: &[u8], hashed: bool) -> Option<String> {
     String::from_utf8(plain.get(if hashed { 32 } else { 0 }..)?.to_vec()).ok()
 }
 
-#[cfg(windows)]
 fn master_key(state: &Path) -> Option<Vec<u8>> {
     use base64::prelude::{Engine, BASE64_STANDARD};
-    use windows::Win32::Foundation::{LocalFree, HLOCAL};
-    use windows::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
     let state: serde_json::Value = serde_json::from_slice(&fs::read(state).ok()?).ok()?;
-    let mut sealed = BASE64_STANDARD.decode(state["os_crypt"]["encrypted_key"].as_str()?).ok()?.strip_prefix(b"DPAPI")?.to_vec();
-    let input = CRYPT_INTEGER_BLOB { cbData: sealed.len() as u32, pbData: sealed.as_mut_ptr() };
+    unseal(BASE64_STANDARD.decode(state["os_crypt"]["encrypted_key"].as_str()?).ok()?.strip_prefix(b"DPAPI")?.to_vec())
+}
+
+/// Verschlüsselt mit dem Schlüssel des Windows-Kontos, damit andere Konten und Kopien der Datei nichts lesen können.
+#[cfg(windows)]
+fn dpapi(data: &[u8], lock: bool) -> Option<Vec<u8>> {
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB};
+    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr().cast_mut() };
     let mut out = CRYPT_INTEGER_BLOB::default();
     unsafe {
-        CryptUnprotectData(&input, None, None, None, None, 0, &mut out).ok()?;
-        let key = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        if lock { CryptProtectData(&input, None, None, None, None, 0, &mut out) } else { CryptUnprotectData(&input, None, None, None, None, 0, &mut out) }.ok()?;
+        let plain = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
         let _ = LocalFree(Some(HLOCAL(out.pbData.cast())));
-        Some(key)
+        Some(plain)
     }
 }
 
 #[cfg(not(windows))]
-fn master_key(_: &Path) -> Option<Vec<u8>> {
-    None
+fn dpapi(data: &[u8], _: bool) -> Option<Vec<u8>> {
+    Some(data.to_vec())
+}
+
+pub fn seal(data: &[u8]) -> Option<Vec<u8>> {
+    dpapi(data, true)
+}
+
+pub fn unseal(data: Vec<u8>) -> Option<Vec<u8>> {
+    dpapi(&data, false)
 }
 
 #[cfg(test)]

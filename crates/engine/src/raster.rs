@@ -138,9 +138,17 @@ impl From<&Round> for Round {
 #[derive(Clone, Debug, Default)]
 pub struct Path {
     pub lines: Vec<Vec<(f32, f32)>>,
+    /// Wie stark der Umriss später vergrößert wird; danach richtet sich, wie fein Kurven zerlegt werden. 0 heißt gar nicht.
+    pub fine: f32,
 }
 
 impl Path {
+    pub fn of(lines: Vec<Vec<(f32, f32)>>) -> Path {
+        Path { lines, fine: 0.0 }
+    }
+    fn steps(&self, bend: f32) -> usize {
+        steps(if self.fine > 0.0 { bend * self.fine } else { bend })
+    }
     pub fn move_to(&mut self, x: f32, y: f32) {
         self.lines.push(vec![(x, y)]);
     }
@@ -155,7 +163,7 @@ impl Path {
     }
     pub fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
         let (sx, sy) = self.last();
-        let n = steps((sx - 2.0 * cx + x).hypot(sy - 2.0 * cy + y));
+        let n = self.steps((sx - 2.0 * cx + x).hypot(sy - 2.0 * cy + y));
         for i in 1..=n {
             let t = i as f32 / n as f32;
             let k = 1.0 - t;
@@ -164,7 +172,7 @@ impl Path {
     }
     pub fn cubic_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
         let (sx, sy) = self.last();
-        let n = steps(((sx - 2.0 * ax + bx).hypot(sy - 2.0 * ay + by)).max((ax - 2.0 * bx + x).hypot(ay - 2.0 * by + y)) * 3.0);
+        let n = self.steps(((sx - 2.0 * ax + bx).hypot(sy - 2.0 * ay + by)).max((ax - 2.0 * bx + x).hypot(ay - 2.0 * by + y)) * 3.0);
         for i in 1..=n {
             let t = i as f32 / n as f32;
             let k = 1.0 - t;
@@ -178,10 +186,10 @@ impl Path {
         }
     }
     pub fn apply(&self, m: &Matrix) -> Path {
-        Path { lines: self.lines.iter().map(|l| l.iter().map(|p| m.at(p.0, p.1)).collect()).collect() }
+        Path { lines: self.lines.iter().map(|l| l.iter().map(|p| m.at(p.0, p.1)).collect()).collect(), fine: self.fine }
     }
     pub fn rect(r: &Rect) -> Path {
-        Path { lines: vec![vec![(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]] }
+        Path::of(vec![vec![(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]])
     }
     pub fn rounded(r: &Rect, round: impl Into<Round>) -> Path {
         let round: Round = round.into();
@@ -222,31 +230,92 @@ impl Path {
         }
         r
     }
-    /// Umriss einer Linie der Breite `w`, mit runden Verbindungen.
+    /// Umriss einer Linie der Breite `w`. `round` rundet Enden und Ecken, sonst sind sie gerade und spitz.
     pub fn stroke(&self, w: f32, round: bool) -> Path {
         let mut out = Path::default();
         let h = w / 2.0;
         for l in &self.lines {
-            for s in l.windows(2) {
-                let ((x0, y0), (x1, y1)) = (s[0], s[1]);
-                let len = (x1 - x0).hypot(y1 - y0);
-                if len < 1e-4 {
-                    continue;
-                }
-                let (nx, ny) = (-(y1 - y0) / len * h, (x1 - x0) / len * h);
-                out.lines.push(vec![(x0 - nx, y0 - ny), (x1 - nx, y1 - ny), (x1 + nx, y1 + ny), (x0 + nx, y0 + ny)]);
-            }
-            let closed = l.first() == l.last();
-            let inner = if round || closed { 0..l.len() } else { 1..l.len().saturating_sub(1) };
-            if w > 1.0 {
-                for &(x, y) in &l[inner] {
-                    let n = (6.0 + h) as usize;
-                    out.lines.push((0..n).map(|i| (i as f32 / n as f32 * std::f32::consts::TAU).sin_cos()).map(|(s, c)| (x + c * h, y + s * h)).collect());
+            let mut p: Vec<(f32, f32)> = Vec::with_capacity(l.len());
+            for &q in l {
+                if p.last().is_none_or(|o| (o.0 - q.0).hypot(o.1 - q.1) > 1e-3) {
+                    p.push(q);
                 }
             }
+            if p.len() < 2 {
+                // Ein einzelner Punkt mit runden Enden ist ein Kreis.
+                if let (true, Some(c), true) = (round, p.first(), l.len() > 1) {
+                    let mut dot = Vec::new();
+                    turn(&mut dot, *c, h, 0.0, std::f32::consts::TAU);
+                    out.lines.push(dot);
+                }
+                continue;
+            }
+            let closed = p.len() > 2 && l.len() > 2 && l.first() == l.last();
+            if closed && p.first() == p.last() {
+                p.pop();
+            }
+            if closed {
+                out.lines.push(side(&p, h, round, true));
+                p.reverse();
+                out.lines.push(side(&p, h, round, true));
+                continue;
+            }
+            let mut ring = side(&p, h, round, false);
+            let cap = |ring: &mut Vec<(f32, f32)>, a: (f32, f32), b: (f32, f32)| {
+                if round {
+                    let from = (b.0 - a.0).atan2(a.1 - b.1) + std::f32::consts::PI;
+                    turn(ring, b, h, from, std::f32::consts::PI);
+                }
+            };
+            cap(&mut ring, p[p.len() - 2], p[p.len() - 1]);
+            p.reverse();
+            ring.extend(side(&p, h, round, false));
+            cap(&mut ring, p[p.len() - 2], p[p.len() - 1]);
+            out.lines.push(ring);
         }
         out
     }
+}
+
+/// Bogen um `c`, ab dem Winkel `from`
+fn turn(out: &mut Vec<(f32, f32)>, c: (f32, f32), r: f32, from: f32, by: f32) {
+    let n = ((by.abs() * (r.max(0.5) * 4.0).sqrt() * 1.6).ceil() as usize).max(2);
+    out.extend((0..=n).map(|i| (from + by * i as f32 / n as f32).sin_cos()).map(|(s, k)| (c.0 + r * k, c.1 + r * s)));
+}
+
+/// Parallele rechts neben einem Linienzug im Abstand `h`
+fn side(p: &[(f32, f32)], h: f32, round: bool, closed: bool) -> Vec<(f32, f32)> {
+    let n = p.len();
+    let normal = |a: (f32, f32), b: (f32, f32)| {
+        let len = (b.0 - a.0).hypot(b.1 - a.1).max(1e-6);
+        ((b.1 - a.1) / len, (a.0 - b.0) / len)
+    };
+    let mut out = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let q = p[i];
+        if !closed && (i == 0 || i == n - 1) {
+            let m = if i == 0 { normal(q, p[1]) } else { normal(p[i - 1], q) };
+            out.push((q.0 + m.0 * h, q.1 + m.1 * h));
+            continue;
+        }
+        let (a, b) = (normal(p[(i + n - 1) % n], q), normal(q, p[(i + 1) % n]));
+        let (dot, cross) = (a.0 * b.0 + a.1 * b.1, a.0 * b.1 - a.1 * b.0);
+        let at = |m: (f32, f32), k: f32| (q.0 + m.0 * k, q.1 + m.1 * k);
+        let peak = || ((a.0 + b.0) / (1.0 + dot), (a.1 + b.1) / (1.0 + dot));
+        if dot > 0.8 {
+            out.push(at(peak(), h));
+        } else if cross < 0.0 {
+            // Innenseite der Ecke
+            out.extend([at(a, h), q, at(b, h)]);
+        } else if round {
+            turn(&mut out, q, h, a.1.atan2(a.0), cross.atan2(dot));
+        } else if dot > -0.875 {
+            out.push(at(peak(), h));
+        } else {
+            out.extend([at(a, h), at(b, h)]);
+        }
+    }
+    out
 }
 
 fn steps(bend: f32) -> usize {
@@ -276,7 +345,7 @@ impl Mask {
             // Jeden Zug einzeln füllen und verrechnen.
             let mut out = vec![0u8; w * h];
             for l in &path.lines {
-                let one = Mask::fill(&Path { lines: vec![l.clone()] }, clip, false);
+                let one = Mask::fill(&Path::of(vec![l.clone()]), clip, false);
                 for r in 0..one.height {
                     for c in 0..one.width {
                         let i = ((one.y - y) as usize + r) * w + (one.x - x) as usize + c;
@@ -551,7 +620,7 @@ mod tests {
         let m = Mask::fill(&Path::rect(&Rect { x0: 1.5, y0: 1.0, x1: 4.0, y1: 2.25 }), &clip, false);
         assert_eq!((m.at(1, 1), m.at(2, 1), m.at(3, 2), m.at(4, 1), m.at(0, 0)), (128, 255, 64, 0, 0));
         // Dreieck: halbe Fläche des Quadrats
-        let m = Mask::fill(&Path { lines: vec![vec![(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)]] }, &clip, false);
+        let m = Mask::fill(&Path::of(vec![vec![(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)]]), &clip, false);
         let sum: f32 = m.data.iter().map(|v| f32::from(*v) / 255.0).sum();
         assert!((sum - 50.0).abs() < 0.5, "{sum}");
         // Kreis und Loch

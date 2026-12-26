@@ -107,8 +107,13 @@ fn number_at(b: &[u8], mut i: usize) -> Option<(f32, usize)> {
 }
 
 pub fn path(d: &str) -> Path {
+    path_for(d, 1.0)
+}
+
+/// Wie `path`, für einen Umriss, der danach um `zoom` vergrößert wird
+pub fn path_for(d: &str, zoom: f32) -> Path {
     let b = d.as_bytes();
-    let mut p = Path::default();
+    let mut p = Path { fine: zoom, ..Path::default() };
     let (mut i, mut cmd) = (0, b' ');
     let (mut x, mut y, mut sx, mut sy) = (0f32, 0f32, 0f32, 0f32);
     // Letzter Kontrollpunkt für die glatten Fortsetzungen `S` und `T`
@@ -404,7 +409,7 @@ impl Draw<'_> {
                 }
                 return self.element(to, &m, look, depth + 1);
             }
-            "path" => path(dom.attr(id, "d").unwrap_or("")),
+            "path" => path_for(dom.attr(id, "d").unwrap_or(""), m.zoom().max(1.0)),
             "rect" => {
                 let r = Rect::new(num("x"), num("y"), num("width"), num("height"));
                 let round = if num("rx") > 0.0 { num("rx") } else { num("ry") };
@@ -419,10 +424,10 @@ impl Draw<'_> {
                 p.lines.push((0..=48).map(|i| (i as f32 / 48.0 * std::f32::consts::TAU).sin_cos()).map(|(s, c)| (cx + rx * c, cy + ry * s)).collect());
                 p
             }
-            "line" => Path { lines: vec![vec![(num("x1"), num("y1")), (num("x2"), num("y2"))]] },
+            "line" => Path::of(vec![vec![(num("x1"), num("y1")), (num("x2"), num("y2"))]]),
             "polygon" | "polyline" => {
                 let n = numbers(dom.attr(id, "points").unwrap_or(""));
-                let mut p = Path { lines: vec![n.chunks_exact(2).map(|c| (c[0], c[1])).collect()] };
+                let mut p = Path::of(vec![n.chunks_exact(2).map(|c| (c[0], c[1])).collect()]);
                 if tag == "polygon" {
                     p.close();
                 }

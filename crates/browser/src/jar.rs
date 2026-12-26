@@ -149,7 +149,7 @@ pub struct Jar {
 
 impl Jar {
     pub fn open(file: PathBuf) -> Jar {
-        let read = |f: &Path| std::fs::read(f).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        let read = |f: &Path| std::fs::read(f).ok().and_then(|b| crate::alt::unseal(b)).and_then(|b| serde_json::from_slice::<Value>(&b).ok());
         let v = read(&file).or_else(|| read(&file.with_extension("alt"))).unwrap_or_default();
         let list = v.as_array().into_iter().flatten().filter_map(Cookie::from_json).filter(|c| c.expires.is_some_and(|e| e > now())).collect();
         Jar { file, inner: Mutex::new(Inner { list, dirty: false }) }
@@ -208,7 +208,9 @@ impl Jar {
             }
             Value::Array(j.list.iter().filter(|c| c.expires.is_some()).map(Cookie::to_json).collect()).to_string()
         };
-        write(&self.file, text.as_bytes());
+        if let Some(b) = crate::alt::seal(text.as_bytes()) {
+            write(&self.file, &b);
+        }
     }
 }
 
