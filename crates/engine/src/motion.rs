@@ -596,7 +596,8 @@ struct Live {
 pub struct Motion {
     pub now: f64,
     live: HashMap<Key, Live>,
-    seen: HashSet<Key>,
+    /// Elemente, die gerade anders aussehen, als ihre Regeln sagen
+    pub loose: HashSet<Id>,
     pub told: Vec<Told>,
 }
 
@@ -688,14 +689,12 @@ impl Motion {
 
     /// Nimmt die neuen Zielwerte eines Elements und liefert, was gerade zu sehen ist. `old` sind die Werte vom letzten Mal.
     #[allow(clippy::too_many_arguments)]
-    pub fn turn(&mut self, key: Key, style: Style, old: Option<&Rc<Style>>, styler: &Styler, parent: &Style, root: f32, env: &Env) -> Rc<Style> {
+    pub fn turn(&mut self, key: Key, to: Rc<Style>, old: Option<&Rc<Style>>, styler: &Styler, parent: &Style, root: f32, env: &Env) -> Rc<Style> {
         let known = self.live.contains_key(&key);
-        if style.transition.is_none() && style.animation.is_none() && !known {
-            return Rc::new(style);
+        if to.transition.is_none() && to.animation.is_none() && !known {
+            return to;
         }
         let now = self.now;
-        let to = Rc::new(style);
-        self.seen.insert(key);
         let live = self.live.entry(key).or_insert_with(|| Live { base: old.cloned().unwrap_or_else(|| to.clone()), ..Live::default() });
         // Übergänge
         let before = if live.base.display == Display::None { None } else { Some(Rc::new(live.shifted(now, &mut Vec::new()))) };
@@ -744,24 +743,29 @@ impl Motion {
         live.base = to.clone();
         let s = if live.shifts.is_empty() && live.plays.is_empty() { to } else { Rc::new(live.step(key, now, &mut self.told).0) };
         live.shown = s.clone();
+        if live.moves() || !Rc::ptr_eq(&s, &live.base) {
+            self.loose.insert(key.0);
+        }
         s
     }
 
+    /// Ein Zusatz wie `::before` ist weg.
+    pub fn drop(&mut self, key: Key) {
+        if let Some(l) = self.live.remove(&key) {
+            self.told.extend(l.shifts.iter().map(|s| (key.0, key.1, "transitioncancel", s.name.clone(), 0.0)));
+        }
+    }
+
     /// Nach einem Durchgang über die Seite: Was nicht mehr da ist, läuft nicht weiter.
-    pub fn sweep(&mut self) {
-        let seen = std::mem::take(&mut self.seen);
-        self.live.retain(|k, l| {
-            let on = seen.contains(k);
-            if !on {
-                self.told.extend(l.shifts.iter().map(|s| (k.0, k.1, "transitioncancel", s.name.clone(), 0.0)));
-            }
-            on
-        });
+    pub fn sweep(&mut self, styles: &HashMap<Id, Rc<Style>>) {
+        let gone: Vec<Key> = self.live.keys().filter(|k| styles.get(&k.0).is_none_or(|s| s.display == Display::None)).copied().collect();
+        gone.into_iter().for_each(|k| self.drop(k));
     }
 
     /// `element.animate()`
     pub fn play(&mut self, id: Id, name: &str, frames: Vec<(f32, Vec<Decl>)>, timing: Timing, style: &Rc<Style>) {
         let live = self.live.entry((id, 0)).or_insert_with(|| Live { base: style.clone(), shown: style.clone(), ..Live::default() });
+        self.loose.insert(id);
         live.plays.push(Play { name: name.into(), start: self.now, held: None, index: 0, timing: Rc::new(timing), steps: Vec::new(), begun: true, ended: false, script: Some(Rc::new(frames)) });
     }
 
@@ -769,6 +773,7 @@ impl Motion {
         if let Some(l) = self.live.get_mut(&(id, 0)) {
             l.plays.retain(|p| p.name != name);
         }
+        self.loose.insert(id);
     }
 
     /// Rechnet einen Augenblick weiter. `Err`: Die Anordnung ändert sich, es braucht ein neues Layout.

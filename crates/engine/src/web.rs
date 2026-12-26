@@ -671,7 +671,7 @@ pub fn setup(vm: &mut Vm) {
     def!("defined", |vm, a| {
         let n = vm.string(&a[0])?;
         vm.page.env.known.insert(n);
-        vm.page.change += 1;
+        vm.page.nudge();
         Ok(Val::Undef)
     });
     def!("depth", |vm, _| Ok(vm.web.depth.into()));
@@ -680,7 +680,7 @@ pub fn setup(vm: &mut Vm) {
         if let Some(u) = Url::parse(&s) {
             vm.page.env.target = u.hash.clone().map(|h| crate::url::unescape(&h));
             vm.web.url = u;
-            vm.page.change += 1;
+            vm.page.nudge();
         }
         Ok(Val::Undef)
     });
@@ -697,9 +697,7 @@ pub fn setup(vm: &mut Vm) {
         let u = vm.string(&a[0])?;
         if let Some(b) = bytes(vm, &a[1]) {
             if let Some(p) = crate::page::Picture::read(&b) {
-                vm.page.renewed.insert(u.clone());
-                vm.page.images.insert(u, Some(p));
-                vm.page.change += 1;
+                vm.page.picture(u, Some(p));
             }
         }
         Ok(Val::Undef)
@@ -808,7 +806,7 @@ pub fn setup(vm: &mut Vm) {
     def!("chosen", |vm, a| { let o = node(vm, &a[0]).and_then(|id| vm.page.dom.chosen(id)); maybe(vm, o) });
     def!("focus", |vm, a| {
         vm.page.env.focus = node(vm, &a[0]);
-        vm.page.change += 1;
+        vm.page.nudge();
         if vm.page.env.focus.is_none() {
             vm.web.caret = None;
         }
@@ -920,14 +918,14 @@ pub fn setup(vm: &mut Vm) {
         if let (Some(f), Some(s)) = (sheet.keyframes.get("x"), vm.page.styles.get(&id).cloned()) {
             vm.page.motion.now = vm.web.now();
             vm.page.motion.play(id, &name, f.clone(), t, &s);
-            vm.page.change += 1;
+            vm.page.nudge();
         }
         Ok(Val::Undef)
     });
     def!("still", |vm, a| {
         let (id, name) = (need(vm, &a[0])?, vm.string(&a[1])?);
         vm.page.motion.stop(id, &name);
-        vm.page.change += 1;
+        vm.page.nudge();
         Ok(Val::Undef)
     });
     def!("cookie", |vm, a| {

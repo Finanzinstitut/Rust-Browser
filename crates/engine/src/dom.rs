@@ -18,18 +18,34 @@ pub struct Node {
     pub kind: Kind,
 }
 
+/// Eine Änderung, nach der Stil und Kästen neu zu rechnen sind
+#[derive(Clone, Debug, PartialEq)]
+pub enum Touch {
+    /// Attribut mit seinem früheren Wert
+    Attr(Id, String, Option<String>),
+    /// Neu eingehängt
+    Put(Id),
+    /// Ausgehängt, mit dem früheren Elternteil
+    Gone(Id, Id),
+    Text(Id),
+    /// Alles unterhalb gilt als neu.
+    Whole(Id),
+}
+
 #[derive(Clone, Debug)]
 pub struct Dom {
     nodes: Vec<Node>,
     /// Steigt mit jeder Änderung.
     pub version: u64,
+    /// Änderungen seit dem letzten Layout; `None`, solange es keines gibt oder es zu viele sind
+    pub log: Option<Vec<Touch>>,
     /// Wirt ↔ Schattenbaum
     marks: std::collections::HashMap<(Id, bool), Id>,
 }
 
 impl Default for Dom {
     fn default() -> Self {
-        Dom { nodes: vec![Node { parent: None, children: Vec::new(), kind: Kind::Document }], version: 0, marks: std::collections::HashMap::new() }
+        Dom { nodes: vec![Node { parent: None, children: Vec::new(), kind: Kind::Document }], version: 0, log: None, marks: std::collections::HashMap::new() }
     }
 }
 
@@ -59,6 +75,17 @@ impl Dom {
         self.create(Kind::Text(text.into()))
     }
 
+    fn note(&mut self, t: Touch) {
+        self.version += 1;
+        if let Some(l) = &mut self.log {
+            if l.len() >= 20_000 {
+                self.log = None;
+            } else if l.last() != Some(&t) {
+                l.push(t);
+            }
+        }
+    }
+
     pub fn append(&mut self, parent: Id, child: Id) {
         self.insert(parent, child, None);
     }
@@ -68,18 +95,18 @@ impl Dom {
         if before == Some(child) || self.ancestors(parent).any(|a| a == child) || parent == child {
             return;
         }
-        self.version += 1;
         self.detach(child);
         let list = &mut self.nodes[parent].children;
         let at = before.and_then(|b| list.iter().position(|c| *c == b)).unwrap_or(list.len());
         list.insert(at, child);
         self.nodes[child].parent = Some(parent);
+        self.note(Touch::Put(child));
     }
 
     pub fn detach(&mut self, id: Id) {
         if let Some(p) = self.nodes[id].parent.take() {
-            self.version += 1;
             self.nodes[p].children.retain(|c| *c != id);
+            self.note(Touch::Gone(id, p));
         }
     }
 
@@ -101,20 +128,27 @@ impl Dom {
         }
     }
 
+    pub fn attrs(&self, id: Id) -> &[(String, String)] {
+        if let Kind::Element { attrs, .. } = &self.nodes[id].kind { attrs } else { &[] }
+    }
+
     pub fn set_attr(&mut self, id: Id, name: &str, value: &str) {
-        self.version += 1;
+        let mut old = None;
         if let Kind::Element { attrs, .. } = &mut self.nodes[id].kind {
             match attrs.iter_mut().find(|a| a.0 == name) {
-                Some(a) => a.1 = value.into(),
+                Some(a) if a.1 == value => return,
+                Some(a) => old = Some(std::mem::replace(&mut a.1, value.into())),
                 None => attrs.push((name.into(), value.into())),
             }
         }
+        self.note(Touch::Attr(id, name.into(), old));
     }
 
     pub fn remove_attr(&mut self, id: Id, name: &str) {
         if let Kind::Element { attrs, .. } = &mut self.nodes[id].kind {
-            attrs.retain(|a| a.0 != name);
-            self.version += 1;
+            let Some(i) = attrs.iter().position(|a| a.0 == name) else { return };
+            let old = attrs.remove(i).1;
+            self.note(Touch::Attr(id, name.into(), Some(old)));
         }
     }
 
@@ -181,7 +215,7 @@ impl Dom {
     pub fn set_shadow(&mut self, host: Id, root: Id) {
         self.marks.insert((host, false), root);
         self.marks.insert((root, true), host);
-        self.version += 1;
+        self.note(Touch::Whole(host));
     }
 
     pub fn hosts(&self) -> Vec<(Id, Id)> {
@@ -241,10 +275,9 @@ impl Dom {
 
     /// Ersetzt den Inhalt durch reinen Text; bei Textknoten den Text selbst.
     pub fn set_text(&mut self, id: Id, text: &str) {
-        self.version += 1;
         if let Kind::Text(t) | Kind::Comment(t) = &mut self.nodes[id].kind {
             *t = text.into();
-            return;
+            return self.note(Touch::Text(id));
         }
         self.clear(id);
         if !text.is_empty() {
@@ -254,16 +287,16 @@ impl Dom {
     }
 
     pub fn push_text(&mut self, id: Id, more: &str) {
-        self.version += 1;
         if let Kind::Text(t) = &mut self.nodes[id].kind {
             t.push_str(more);
         }
+        self.note(Touch::Text(id));
     }
 
     pub fn clear(&mut self, id: Id) {
-        self.version += 1;
         for c in std::mem::take(&mut self.nodes[id].children) {
             self.nodes[c].parent = None;
+            self.note(Touch::Gone(c, id));
         }
     }
 

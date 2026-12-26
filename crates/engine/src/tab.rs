@@ -216,7 +216,7 @@ impl Tab {
     pub fn hide(&mut self, css: &str) {
         if !css.is_empty() {
             self.vm.page.extra.push(Rc::new(css::parse(css)));
-            self.vm.page.change += 1;
+            self.vm.page.nudge();
         }
     }
 
@@ -540,7 +540,7 @@ impl Tab {
                 let base = Url::parse(&r.url).unwrap_or_else(|| self.base());
                 let sheet = ok.then(|| Rc::new(css::parse(&absolute(&r.text(), &base))));
                 self.vm.page.sheets.insert(h.clone(), sheet);
-                self.vm.page.change += 1;
+                self.vm.page.nudge();
                 let l: Vec<Id> = self.dom().descendants(ROOT).filter(|n| self.dom().tag(*n) == "link" && self.dom().attr(*n, "href") == Some(&h)).collect();
                 for n in l {
                     let _ = call(&mut self.vm, "loaded", &[Val::Bool(ok)], Some(n));
@@ -551,9 +551,7 @@ impl Tab {
                 if std::env::var_os("OXIDE_LOG").is_some() {
                     eprintln!("Bild {} {} {:?} {u}", if p.is_some() { "gut" } else { "schlecht" }, r.body.len(), String::from_utf8_lossy(&r.body[..r.body.len().min(16)]), u = u.chars().take(200).collect::<String>());
                 }
-                self.vm.page.renewed.insert(u.clone());
-                self.vm.page.images.insert(u.clone(), p);
-                self.vm.page.change += 1;
+                self.vm.page.picture(u.clone(), p);
                 let l: Vec<Id> = self.dom().descendants(ROOT).filter(|n| self.dom().tag(*n) == "img" && self.dom().picture(*n) == Some(&u)).collect();
                 self.load.waiting.extend(l);
             }
@@ -836,14 +834,14 @@ impl Tab {
         if self.vm.page.env.hover != node {
             self.vm.page.env.hover = node;
             if self.vm.page.uses_hover {
-                self.vm.page.change += 1;
+                self.vm.page.nudge();
             }
         }
         if matches!(kind, "down" | "up") {
             self.vm.web.touched = Some(std::time::Instant::now());
             self.vm.page.env.active = node.filter(|_| kind == "down");
             if self.vm.page.uses_hover {
-                self.vm.page.change += 1;
+                self.vm.page.nudge();
             }
         }
         if kind == "down" && button == 0 {
@@ -865,7 +863,7 @@ impl Tab {
                     let u = self.units(node, at);
                     self.field = Some((node, u));
                     self.vm.web.caret = Some(web::Caret { node, from: u, to: u });
-                    self.vm.page.change += 1;
+                    self.vm.page.nudge();
                 } else if !text && hit.is_some_and(|h| h.char.is_some()) {
                     self.mark = paint::nearest(&self.vm.page.cmds, x, y, None).map(|p| (p, p));
                     self.marking = self.mark.is_some();

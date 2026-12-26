@@ -16,6 +16,7 @@ pub mod motion;
 pub mod page;
 pub mod paint;
 pub mod raster;
+pub mod renew;
 pub mod style;
 pub mod svg;
 pub mod tab;

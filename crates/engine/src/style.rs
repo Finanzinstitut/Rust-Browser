@@ -1,10 +1,12 @@
 //! Rechnet aus Regeln die fertigen Werte jedes Elements.
 
-use crate::css::{self, media, split, unquote, words, Decl, Env, Key, Rule, Sheet};
+use crate::css::{self, media, split, unquote, words, Decl, Env, Key, Rule, Sheet, Sieve, Spread};
 use crate::dom::{Dom, Id};
 use crate::value::{angle, number, Color, Len, Units};
 use crate::motion::Timing;
+use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
 /// Eigenschaften, die Oxide auswertet (auch für `@supports`).
@@ -195,6 +197,12 @@ pub struct Vars(Rc<HashMap<String, String>>);
 impl PartialEq for Vars {
     fn eq(&self, _: &Vars) -> bool {
         true
+    }
+}
+
+impl Vars {
+    fn same(&self, o: &Vars) -> bool {
+        Rc::ptr_eq(&self.0, &o.0) || self.0 == o.0
     }
 }
 
@@ -436,6 +444,11 @@ impl Style {
     }
 
     /// Was ein Kind ohne eigene Regeln bekommt.
+    /// Wirklich gleich, auch in den eigenen Werten der Seite
+    pub fn same(&self, o: &Style) -> bool {
+        self == o && self.vars.same(&o.vars)
+    }
+
     pub fn child(&self) -> Style {
         Style {
             color: self.color,
@@ -1418,30 +1431,105 @@ fn substitute(value: &str, vars: &HashMap<String, String>, depth: usize) -> Opti
 
 // ---------- Regeln sammeln ----------
 
+/// Einfaches, schnelles Mischen für Namen aus der Seite
+#[derive(Default)]
+pub struct Quick(u64);
+
+impl Hasher for Quick {
+    fn write(&mut self, bytes: &[u8]) {
+        for c in bytes.chunks(8) {
+            let mut b = [0; 8];
+            b[..c.len()].copy_from_slice(c);
+            self.write_u64(u64::from_le_bytes(b));
+        }
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn finish(&self) -> u64 {
+        self.0 ^ self.0 >> 29
+    }
+}
+
+pub type Fast<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
+
+/// Eine Angabe, zerlegt in ihre Einzelwerte
+type Longs = Vec<(String, String)>;
+
 struct Entry {
     rule: Rule,
     /// Grundregeln verlieren gegen alles von der Seite.
     page: bool,
+    needs: Vec<u32>,
+    /// Fertig zerlegt, wo kein `var()` erst am Element aufgelöst werden muss
+    longs: OnceCell<Vec<Option<Longs>>>,
 }
+
+fn ready(d: &Decl) -> Option<Longs> {
+    if d.name.starts_with("--") || d.name == "color-scheme" || d.value.contains("var(") || d.value.contains("light-dark(") {
+        return None;
+    }
+    let mut l = Vec::new();
+    expand(&d.name, d.value.trim(), &mut l);
+    Some(l)
+}
+
+/// Die Regeln, geordnet danach, woran sie am Element hängen
+#[derive(Default)]
+struct Index {
+    id: Fast<String, Vec<u32>>,
+    class: Fast<String, Vec<u32>>,
+    tag: Fast<String, Vec<u32>>,
+    attr: Fast<String, Vec<u32>>,
+    any: Vec<u32>,
+}
+
+/// Eine Angabe und, falls schon bekannt, ihre Einzelwerte
+type Given<'a> = (&'a Decl, Option<&'a Longs>);
 
 #[derive(Default)]
 pub struct Styler {
+    /// In der Reihenfolge, in der sie sich überstimmen
     entries: Vec<Entry>,
-    by_id: HashMap<String, Vec<usize>>,
-    by_class: HashMap<String, Vec<usize>>,
-    by_tag: HashMap<String, Vec<usize>>,
-    any: Vec<usize>,
+    /// Regeln für Elemente und für Zusätze wie `::before`
+    index: [Index; 2],
     pub keyframes: HashMap<String, Vec<(f32, Vec<Decl>)>>,
     pub hover: bool,
+    /// Eindeutige Nummer
+    pub no: u64,
+    spread: OnceCell<Spread>,
+    /// Eigenschaften, die irgendwo ausdrücklich `inherit` heißen
+    passed: OnceCell<Vec<String>>,
 }
 
 impl Styler {
     pub fn new(sheets: &[Rc<Sheet>], env: &Env) -> Styler {
         thread_local!(static BASE: Rc<Sheet> = Rc::new(css::parse(include_str!("grund.css"))));
-        let mut s = Styler::default();
+        thread_local!(static NO: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+        let mut s = Styler { no: NO.replace(NO.get() + 1), ..Styler::default() };
         BASE.with(|b| s.add(b, env, false));
         for sheet in sheets {
             s.add(sheet, env, true);
+        }
+        s.entries.sort_by_key(|e| (e.page, e.rule.selector.weight));
+        for (i, e) in s.entries.iter().enumerate() {
+            let (index, i) = (&mut s.index[usize::from(e.rule.selector.pseudo.is_some())], i as u32);
+            match e.rule.selector.key() {
+                Key::Id(k) => index.id.entry(k.into()).or_default().push(i),
+                Key::Class(k) => index.class.entry(k.into()).or_default().push(i),
+                Key::Tag(k) => index.tag.entry(k.into()).or_default().push(i),
+                Key::Attr(k) => index.attr.entry(k.into()).or_default().push(i),
+                Key::Any => index.any.push(i),
+            }
         }
         s
     }
@@ -1452,44 +1540,106 @@ impl Styler {
             if !*seen.entry(&r.media).or_insert_with(|| r.media.iter().all(|m| media(m, env))) {
                 continue;
             }
-            let i = self.entries.len();
-            match r.selector.key() {
-                Key::Id(k) => self.by_id.entry(k.into()).or_default().push(i),
-                Key::Class(k) => self.by_class.entry(k.into()).or_default().push(i),
-                Key::Tag(k) => self.by_tag.entry(k.into()).or_default().push(i),
-                Key::Any => self.any.push(i),
-            }
             self.hover |= page && r.selector.uses_hover();
-            self.entries.push(Entry { rule: r.clone(), page });
+            self.entries.push(Entry { rule: r.clone(), page, needs: r.selector.needs(), longs: OnceCell::new() });
         }
         self.keyframes.extend(sheet.keyframes.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
 
-    /// Die fertigen Werte eines Elements oder eines seiner Zusätze wie `::before`.
-    pub fn style(&self, dom: &Dom, id: Id, pseudo: Option<&str>, parent: &Style, root: f32, env: &Env) -> Style {
-        let mut list: Vec<usize> = self.any.clone();
-        let mut more = |m: &HashMap<String, Vec<usize>>, k: &str| list.extend(m.get(k).into_iter().flatten());
-        more(&self.by_tag, dom.tag(id));
-        if let Some(i) = dom.attr(id, "id") {
-            more(&self.by_id, i);
+    pub fn spread(&self) -> &Spread {
+        self.spread.get_or_init(|| {
+            let mut out = Spread::default();
+            self.entries.iter().for_each(|e| e.rule.selector.spread(0, &mut out));
+            out
+        })
+    }
+
+    /// Sehen Kinder unter beiden Stilen gleich aus?
+    pub fn passes_same(&self, a: &Style, b: &Style) -> bool {
+        if !a.vars.same(&b.vars) {
+            return false;
+        }
+        let names = self.passed.get_or_init(|| {
+            let all = || self.entries.iter().flat_map(|e| e.rule.decls.iter());
+            let hidden = all().any(|d| d.name.starts_with("--") && d.value.contains("inherit"));
+            let mut l: Vec<String> = all().filter(|d| !d.name.starts_with("--") && (d.value.contains("inherit") || (hidden && d.value.contains("var(")))).flat_map(|d| {
+                let mut l = Vec::new();
+                expand(&d.name, "inherit", &mut l);
+                l
+            }).map(|l| l.0).collect();
+            l.sort();
+            l.dedup();
+            l
+        });
+        let kid = |s: &Style| {
+            let mut k = s.child();
+            names.iter().for_each(|n| k.copy(n, s));
+            k
+        };
+        kid(a) == kid(b)
+    }
+
+    /// Welche Regeln treffen, in der Reihenfolge, in der sie sich überstimmen. `above` siebt nach den Vorfahren.
+    pub fn rules(&self, dom: &Dom, id: Id, pseudo: Option<&str>, above: &Sieve, env: &Env) -> Vec<u32> {
+        let index = &self.index[usize::from(pseudo.is_some())];
+        let mut list: Vec<u32> = Vec::new();
+        let mut look = |l: &[u32]| {
+            list.extend(l.iter().copied().filter(|i| {
+                let e = &self.entries[*i as usize];
+                above.may(&e.needs) && e.rule.selector.pseudo.as_deref() == pseudo && e.rule.selector.matches(dom, id, env)
+            }));
+        };
+        look(&index.any);
+        if let Some(l) = index.tag.get(dom.tag(id)) {
+            look(l);
+        }
+        if let Some(l) = dom.attr(id, "id").and_then(|i| index.id.get(i)) {
+            look(l);
         }
         for c in dom.attr(id, "class").unwrap_or("").split_ascii_whitespace() {
-            more(&self.by_class, c);
+            if let Some(l) = index.class.get(c) {
+                look(l);
+            }
+        }
+        if !index.attr.is_empty() {
+            for (k, l) in dom.attrs(id).iter().filter_map(|a| index.attr.get_key_value(&a.0)) {
+                // `%host` steht nicht am Element.
+                debug_assert!(k != "%host");
+                look(l);
+            }
+            if let Some(l) = index.attr.get("%host").filter(|_| dom.shadow(id).is_some()) {
+                look(l);
+            }
         }
         list.sort_unstable();
         list.dedup();
-        list.retain(|i| {
-            let s = &self.entries[*i].rule.selector;
-            s.pseudo.as_deref() == pseudo && s.matches(dom, id, env)
-        });
-        list.sort_by_key(|i| (self.entries[*i].page, self.entries[*i].rule.selector.weight, *i));
-        let hints = if pseudo.is_none() { hints(dom, id) } else { Vec::new() };
+        list
+    }
+
+    /// Die fertigen Werte eines Elements oder eines seiner Zusätze wie `::before`.
+    pub fn style(&self, dom: &Dom, id: Id, pseudo: Option<&str>, parent: &Style, root: f32, env: &Env) -> Style {
+        let mut above = Sieve::default();
+        dom.ancestors(id).for_each(|a| above.add(dom, a));
+        self.finish(dom, id, pseudo, &self.rules(dom, id, pseudo, &above, env), &if pseudo.is_none() { hints(dom, id) } else { Vec::new() }, parent, root, env)
+    }
+
+    /// Rechnet die Werte aus den passenden Regeln und den Angaben am Element selbst aus.
+    pub fn finish(&self, dom: &Dom, id: Id, pseudo: Option<&str>, list: &[u32], hints: &[Decl], parent: &Style, root: f32, env: &Env) -> Style {
         let inline = if pseudo.is_none() { dom.attr(id, "style").map(css::declarations).unwrap_or_default() } else { Vec::new() };
-        let split_at = list.iter().position(|i| self.entries[*i].page).unwrap_or(list.len());
-        let rules = |r: std::ops::Range<usize>| list[r].iter().flat_map(|i| self.entries[*i].rule.decls.iter());
-        let all: Vec<&Decl> = rules(0..split_at).chain(&hints).chain(rules(split_at..list.len())).chain(&inline).collect();
-        let mut ordered: Vec<&Decl> = all.iter().filter(|d| !d.important).copied().collect();
-        ordered.extend(all.iter().filter(|d| d.important));
+        let split_at = list.iter().position(|i| self.entries[*i as usize].page).unwrap_or(list.len());
+        let rules = |r: std::ops::Range<usize>| {
+            list[r].iter().flat_map(|i| {
+                let e = &self.entries[*i as usize];
+                let longs = e.longs.get_or_init(|| e.rule.decls.iter().map(ready).collect());
+                e.rule.decls.iter().zip(longs).map(|(d, l)| (d, l.as_ref()))
+            })
+        };
+        fn raw(d: &Decl) -> Given<'_> {
+            (d, None)
+        }
+        let all: Vec<Given> = rules(0..split_at).chain(hints.iter().map(raw)).chain(rules(split_at..list.len())).chain(inline.iter().map(raw)).collect();
+        let mut ordered: Vec<Given> = all.iter().filter(|d| !d.0.important).copied().collect();
+        ordered.extend(all.iter().filter(|d| d.0.important));
         let mut style = self.apply(&ordered, parent, root, env);
         if pseudo.is_none() && dom.tag(id) == "html" {
             style.position = if style.is_out_of_flow() { Position::Static } else { style.position };
@@ -1517,11 +1667,11 @@ impl Styler {
         (s, longs.into_iter().map(|l| l.0).collect())
     }
 
-    pub fn apply(&self, decls: &[&Decl], parent: &Style, root: f32, env: &Env) -> Style {
+    fn apply(&self, decls: &[Given], parent: &Style, root: f32, env: &Env) -> Style {
         let mut s = parent.child();
-        if decls.iter().any(|d| d.name.starts_with("--")) {
+        if decls.iter().any(|d| d.0.name.starts_with("--")) {
             let vars = Rc::make_mut(&mut s.vars.0);
-            for d in decls.iter().filter(|d| d.name.starts_with("--")) {
+            for d in decls.iter().map(|d| d.0).filter(|d| d.name.starts_with("--")) {
                 match d.value.as_str() {
                     "initial" => drop(vars.remove(&d.name)),
                     "inherit" | "unset" => {
@@ -1533,7 +1683,7 @@ impl Styler {
                 }
             }
         }
-        for d in decls.iter().filter(|d| d.name == "color-scheme") {
+        for d in decls.iter().map(|d| d.0).filter(|d| d.name == "color-scheme") {
             if let Some(v) = substitute(&d.value, &s.vars, 0) {
                 s.dark = scheme(&v, env, parent.dark);
             }
@@ -1541,12 +1691,17 @@ impl Styler {
         if s.dark && !parent.dark && s.color == Color(0, 0, 0, 255) {
             s.color = Color(255, 255, 255, 255);
         }
-        let mut longs: Vec<(String, String)> = Vec::new();
-        for d in decls.iter().filter(|d| !d.name.starts_with("--") && d.name != "color-scheme") {
-            if let Some(v) = substitute(&d.value, &s.vars, 0).map(|v| light_dark(v, s.dark)) {
-                expand(&d.name, v.trim(), &mut longs);
+        let late: Vec<Longs> = decls.iter().filter(|d| d.1.is_none()).map(|(d, _)| {
+            let mut l = Vec::new();
+            if !d.name.starts_with("--") && d.name != "color-scheme" {
+                if let Some(v) = substitute(&d.value, &s.vars, 0).map(|v| light_dark(v, s.dark)) {
+                    expand(&d.name, v.trim(), &mut l);
+                }
             }
-        }
+            l
+        }).collect();
+        let mut rest = late.iter();
+        let longs: Vec<&(String, String)> = decls.iter().filter_map(|d| d.1.or_else(|| rest.next())).flatten().collect();
         // Schriftgröße und Farbe zuerst: Andere Werte rechnen damit.
         let units = |em: f32| Units { em, rem: root, width: env.width, height: env.height };
         for (n, v) in longs.iter().filter(|l| l.0 == "font-size") {
@@ -1606,7 +1761,8 @@ pub fn blockify(d: Display) -> Display {
 }
 
 /// Alte Attribute wie `width` und `bgcolor` zählen als schwächste Regeln der Seite.
-fn hints(dom: &Dom, id: Id) -> Vec<Decl> {
+/// Alte Attribute wie `width` oder `bgcolor`, die wie Regeln wirken
+pub fn hints(dom: &Dom, id: Id) -> Vec<Decl> {
     let mut out = Vec::new();
     let mut put = |n: &str, v: String| out.push(Decl { name: n.into(), value: v, important: false });
     let tag = dom.tag(id);

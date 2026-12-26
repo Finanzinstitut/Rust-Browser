@@ -7,6 +7,7 @@ use crate::font::Fonts;
 use crate::image;
 use crate::layout::{Frag, Layout};
 use crate::motion::{self, Motion, Swap};
+use crate::renew::{State, BOX};
 use crate::paint::{self, Area, Cache, Cmd, Hit, Painter, Scroll};
 use crate::raster::{Pixmap, Rect};
 use crate::style::{Style, Styler};
@@ -76,8 +77,19 @@ pub struct Page {
     laid: Option<(u64, u64)>,
     /// Steigt, wenn sich Bilder, Regeln oder Fenster ändern.
     pub change: u64,
+    /// Wie viele davon nur einzelne Elemente betreffen
+    soft: u64,
+    hard: Option<(u64, (f32, f32, bool))>,
+    state: State,
+    /// Bilder, deren Größe seit dem letzten Layout bekannt wurde
+    arrived: HashSet<String>,
     parsed: HashMap<Id, (String, Rc<Sheet>)>,
     styler: Option<(Vec<Rc<Sheet>>, (f32, f32, bool), Rc<Styler>)>,
+    /// Fertige Regeln je Schattenbaum: Stylesheets, Fenster, Ergebnis
+    #[allow(clippy::type_complexity)]
+    shades: HashMap<Id, (Vec<Rc<Sheet>>, (f32, f32, bool), Rc<Styler>)>,
+    /// Regeln mit `:host` je `<style>`, mit dem Stylesheet, aus dem sie stammen
+    hosted: HashMap<Id, (Rc<Sheet>, Rc<Sheet>)>,
     areas: Option<HashMap<Id, Area>>,
     asked: HashSet<Need>,
     pub motion: Motion,
@@ -92,7 +104,7 @@ pub struct Page {
 impl Page {
     pub fn new(html: &str, width: f32, height: f32) -> Page {
         let env = Env { width, height, ..Env::default() };
-        Page { dom: crate::html::parse(html), env, scale: 1.0, scroll: Scroll::default(), images: HashMap::new(), sheets: HashMap::new(), extra: Vec::new(), styles: HashMap::new(), frag: None, cmds: Vec::new(), uses_hover: false, laid: None, change: 0, parsed: HashMap::new(), styler: None, areas: None, asked: HashSet::new(), motion: Motion::default(), last: None, renewed: HashSet::new(), touched: false, cache: Cache::default() }
+        Page { dom: crate::html::parse(html), env, scale: 1.0, scroll: Scroll::default(), images: HashMap::new(), sheets: HashMap::new(), extra: Vec::new(), styles: HashMap::new(), frag: None, cmds: Vec::new(), uses_hover: false, laid: None, change: 0, soft: 0, hard: None, state: State::default(), arrived: HashSet::new(), shades: HashMap::new(), hosted: HashMap::new(), parsed: HashMap::new(), styler: None, areas: None, asked: HashSet::new(), motion: Motion::default(), last: None, renewed: HashSet::new(), touched: false, cache: Cache::default() }
     }
 
     /// Alle Stylesheets in der Reihenfolge des Dokuments; Importe stehen vor dem Rest.
@@ -159,25 +171,38 @@ impl Page {
                             self.parsed.insert(n, (key.1, s));
                         }
                         list.push(self.parsed[&n].1.clone());
-                        if self.parsed[&n].0.contains(":host") {
+                        if let Some(s) = self.hosted.get(&n).filter(|s| Rc::ptr_eq(&s.0, &self.parsed[&n].1)) {
+                            outer.push(s.1.clone());
+                        } else if self.parsed[&n].0.contains(":host") {
                             let mark = format!("[%host=\"{h}\"]");
                             let text = self.parsed[&n].0.replace(":host(", &format!("{mark}:is(")).replace(":host", &mark);
                             let mut s = css::parse(&text);
                             s.rules.retain(|r| r.selector.is_host());
-                            outer.push(Rc::new(s));
+                            let s = Rc::new(s);
+                            self.hosted.insert(n, (self.parsed[&n].1.clone(), s.clone()));
+                            outer.push(s);
                         }
                     }
                     "link" => list.extend(self.link(n).and_then(|u| self.sheets.get(u)).and_then(|s| s.clone())),
                     _ => {}
                 }
             }
-            inner.insert(r, Rc::new(Styler::new(&list, &self.env)));
+            let view = (self.env.width, self.env.height, self.env.dark);
+            let same = |s: &(Vec<Rc<Sheet>>, _, _)| s.1 == view && s.0.len() == list.len() && s.0.iter().zip(&list).all(|(a, b)| Rc::ptr_eq(a, b));
+            if !self.shades.get(&r).is_some_and(same) {
+                // Viele Wirte derselben Sorte teilen sich dieselben Regeln.
+                let twin = self.shades.values().find(|s| same(s)).map(|s| s.2.clone());
+                let styler = twin.unwrap_or_else(|| Rc::new(Styler::new(&list, &self.env)));
+                self.shades.insert(r, (list, view, styler));
+            }
+            inner.insert(r, self.shades[&r].2.clone());
         }
         (inner, outer)
     }
 
     /// Rechnet Regeln und Layout neu und meldet, was noch fehlt.
     pub fn update(&mut self, fonts: &Fonts) -> Vec<Need> {
+        let t0 = std::time::Instant::now();
         let (shadows, hosts) = if self.dom.hosts().is_empty() { Default::default() } else { self.shadow_sheets() };
         let mut sheets = hosts;
         sheets.extend(self.collect_sheets());
@@ -187,19 +212,69 @@ impl Page {
             self.styler = Some((sheets.clone(), view, Rc::new(Styler::new(&sheets, &self.env))));
         }
         let Some((_, _, styler)) = self.styler.clone() else { return Vec::new() };
+        let t1 = t0.elapsed();
         self.laid = Some((self.dom.version, self.change));
         self.uses_hover = styler.hover;
+        let log = self.dom.log.replace(Vec::new());
+        let mut state = std::mem::take(&mut self.state);
+        let arrived = std::mem::take(&mut self.arrived);
+        // Neue Schriften, andere Fenstergröße, zu viele Änderungen: ganz von vorn
+        let hard = (self.change - self.soft, view);
+        if log.is_none() || self.hard != Some(hard) || (!arrived.is_empty() && state.pictured) {
+            state = State::default();
+        }
+        self.hard = Some(hard);
+        for id in std::mem::take(&mut self.motion.loose) {
+            if self.dom.connected(id) {
+                state.mark(&self.dom, id, BOX);
+            }
+        }
+        if !arrived.is_empty() {
+            let inner = self.dom.hosts().into_iter().flat_map(|h| self.dom.descendants(h.1)).collect::<Vec<_>>();
+            for n in self.dom.descendants(ROOT).chain(inner) {
+                let u = match self.dom.tag(n) {
+                    "img" => self.dom.picture(n),
+                    "input" => self.dom.attr(n, "src"),
+                    _ => None,
+                };
+                if u.is_some_and(|u| arrived.contains(u)) {
+                    state.mark(&self.dom, n, BOX);
+                }
+            }
+        }
+        let of = |n: Id| {
+            let top = self.dom.ancestors(n).last().unwrap_or(n);
+            shadows.get(&top).unwrap_or(&styler).clone()
+        };
+        state.renew(&self.dom, &log.unwrap_or_default(), &self.env, &of, &mut self.styles);
         let images = &self.images;
         let sizes = |u: &str| images.get(u).and_then(|i| i.as_ref()).map(|i| i.size);
         let mut b = Builder::new(&self.dom, &styler, &self.env, &sizes);
+        let shades = shadows.clone();
         b.shadows = shadows;
         b.motion = std::mem::take(&mut self.motion);
-        b.old = std::mem::take(&mut self.styles);
+        b.state = state;
+        b.styles = std::mem::take(&mut self.styles);
         let root = b.build();
+        self.state = std::mem::take(&mut b.state);
         self.styles = std::mem::take(&mut b.styles);
         self.motion = std::mem::take(&mut b.motion);
-        self.motion.sweep();
+        self.motion.sweep(&self.styles);
+        if cfg!(test) || std::env::var_os("OXIDE_PRUEFE").is_some() {
+            let mut b = Builder::new(&self.dom, &styler, &self.env, &sizes);
+            b.shadows = shades;
+            let wrong = match (&root, &b.build()) {
+                (Some(a), Some(b)) => crate::renew::differs(&self.dom, a, b, &self.motion.loose, ""),
+                (a, b) => (a.is_some() != b.is_some()).then(|| "ganze Seite".into()),
+            };
+            if let Some(w) = wrong {
+                assert!(!cfg!(test), "Falsch weitergeführt: {w}");
+                eprintln!("FALSCH {w}");
+            }
+        }
+        let t2 = t0.elapsed();
         self.frag = root.map(|r| Layout { fonts, view: (self.env.width, self.env.height) }.document(&r));
+        let t3 = t0.elapsed();
         self.cache.clear();
         self.clamp();
         self.replan();
@@ -223,6 +298,10 @@ impl Page {
         need.extend(background_urls(&self.styles).into_iter().map(Need::Image));
         need.extend(self.web_fonts(&sheets));
         need.retain(|n| self.asked.insert(n.clone()));
+        if std::env::var_os("OXIDE_ZEIT").is_some() {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+            eprintln!("ZEIT regeln {:.1} stil {:.1} layout {:.1} rest {:.1} knoten {}", ms(t1), ms(t2 - t1), ms(t3 - t2), ms(t0.elapsed() - t3), self.dom.len());
+        }
         need
     }
 
@@ -269,6 +348,20 @@ impl Page {
         self.scroll.page = (self.scroll.page.0.clamp(0.0, (w - self.env.width).max(0.0)), self.scroll.page.1.clamp(0.0, (h - self.env.height).max(0.0)));
     }
 
+    /// Etwas hat sich geändert, das sich an einzelnen Elementen festmachen lässt.
+    pub fn nudge(&mut self) {
+        self.change += 1;
+        self.soft += 1;
+    }
+
+    /// Ein Bild ist da, oder es kommt keins.
+    pub fn picture(&mut self, url: String, p: Option<Picture>) {
+        self.renewed.insert(url.clone());
+        self.arrived.insert(url.clone());
+        self.images.insert(url, p);
+        self.nudge();
+    }
+
     /// Nach dem Scrollen reicht eine neue Zeichenliste.
     pub fn replan(&mut self) {
         self.areas = None;
@@ -282,7 +375,7 @@ impl Page {
             return false;
         }
         let Ok(list) = self.motion.go(now) else {
-            self.change += 1;
+            self.nudge();
             return true;
         };
         let mut all: HashMap<Id, Vec<Swap>> = HashMap::new();

@@ -551,6 +551,23 @@ impl Selector {
         Some(sel)
     }
 
+    /// Was in den Vorfahren vorkommen muss, damit die Regel überhaupt treffen kann
+    pub fn needs(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        for (i, (_, compound)) in self.parts.iter().enumerate().skip(1) {
+            if matches!(self.parts[i - 1].0, '+' | '~') {
+                continue;
+            }
+            out.extend(compound.iter().filter_map(|p| match p {
+                Part::Id(n) => Some(Sieve::code('#', n)),
+                Part::Class(n) => Some(Sieve::code('.', n)),
+                Part::Tag(n) => Some(Sieve::code('<', n)),
+                _ => None,
+            }));
+        }
+        out
+    }
+
     pub fn matches(&self, dom: &Dom, id: Id, env: &Env) -> bool {
         self.from(0, dom, id, env, None)
     }
@@ -579,7 +596,64 @@ impl Selector {
         let id = own.iter().find_map(|p| if let Part::Id(n) = p { Some(Key::Id(n)) } else { None });
         let class = || own.iter().find_map(|p| if let Part::Class(n) = p { Some(Key::Class(n)) } else { None });
         let tag = || own.iter().find_map(|p| if let Part::Tag(n) = p { Some(Key::Tag(n)) } else { None });
-        id.or_else(class).or_else(tag).unwrap_or(Key::Any)
+        let attr = || own.iter().find_map(|p| if let Part::Attr { name, .. } = p { Some(Key::Attr(name)) } else { None });
+        id.or_else(class).or_else(tag).or_else(attr).unwrap_or(Key::Any)
+    }
+
+    /// Trägt ein, auf wen Änderungen an den einzelnen Teilen wirken. `base` gilt für verschachtelte Regeln wie in `:is()`.
+    pub fn spread(&self, base: u8, out: &mut Spread) {
+        let mut far = base;
+        for (i, (link, compound)) in self.parts.iter().enumerate() {
+            let names = names(compound);
+            for p in compound {
+                if let Some(c) = p.code() {
+                    let others = names.iter().copied().filter(|n| *n != c).collect();
+                    let test = if let Part::Attr { op, value, fold, .. } = p { Some((*op, value.clone(), *fold)) } else { None };
+                    let w = Wake { names: others, how: far, test };
+                    let l = out.codes.entry(c).or_default();
+                    if !l.contains(&w) {
+                        l.push(w);
+                    }
+                }
+                match p {
+                    Part::Is(l) | Part::Not(l) => l.iter().for_each(|s| s.spread(far, out)),
+                    Part::Has(l) => {
+                        let mut h = Has { names: names.clone(), how: far, ..Has::default() };
+                        l.iter().for_each(|s| s.inside(&mut h));
+                        h.inner.sort_unstable();
+                        h.inner.dedup();
+                        if !out.has.contains(&h) {
+                            out.has.push(h);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // Wer an der Stelle unter den Geschwistern hängt, muss bei neuen Nachbarn noch einmal geprüft werden.
+            if compound.iter().any(|p| matches!(p, Part::Nth { .. })) || (matches!(link, '+' | '~') && i + 1 < self.parts.len()) {
+                let k = (names, far);
+                if !out.kin.contains(&k) {
+                    out.kin.push(k);
+                }
+            }
+            far |= if matches!(link, '+' | '~') { SIDE } else { DOWN };
+        }
+    }
+
+    /// Alles, was in `:has(…)` vorkommt
+    fn inside(&self, h: &mut Has) {
+        for (link, compound) in &self.parts {
+            h.side |= matches!(link, '+' | '~');
+            h.vague |= names(compound).is_empty();
+            for p in compound {
+                h.inner.extend(p.code());
+                match p {
+                    Part::Is(l) | Part::Not(l) | Part::Has(l) => l.iter().for_each(|s| s.inside(h)),
+                    Part::Nth { .. } | Part::State("empty") => h.vague = true,
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Ob das Zeigen mit der Maus etwas ändern kann.
@@ -592,11 +666,140 @@ impl Selector {
     }
 }
 
+/// Wirkt auf alles unterhalb
+pub const DOWN: u8 = 1;
+/// Wirkt auf Geschwister
+pub const SIDE: u8 = 2;
+
+/// Eine Stelle in den Regeln, an der ein Name vorkommt
+#[derive(Debug, PartialEq)]
+pub struct Wake {
+    /// Was das Element an derselben Stelle noch tragen muss
+    names: Vec<u32>,
+    how: u8,
+    /// Vergleich bei Attributen
+    test: Option<(char, String, bool)>,
+}
+
+/// Eine Regel mit `:has(…)`
+#[derive(Debug, Default, PartialEq)]
+pub struct Has {
+    /// Was das Element trägt, an dem `:has` steht
+    pub names: Vec<u32>,
+    pub how: u8,
+    /// Was darin vorkommt; `vague`: auch Elemente ohne bestimmten Namen; `side`: auch Geschwister
+    pub inner: Vec<u32>,
+    pub vague: bool,
+    pub side: bool,
+}
+
+/// Auf wen Änderungen wirken
+#[derive(Debug, Default)]
+pub struct Spread {
+    /// Je Name: Tag, Klasse, Kennung, Attribut oder Zustand
+    pub codes: HashMap<u32, Vec<Wake>>,
+    /// Elemente mit diesen Namen hängen an ihrer Stelle unter den Geschwistern.
+    pub kin: Vec<(Vec<u32>, u8)>,
+    pub has: Vec<Has>,
+}
+
+impl Spread {
+    /// Wohin es wirkt, wenn sich dieser Name an einem Element mit den Namen `have` ändert
+    pub fn of(&self, code: u32, have: &[u32]) -> u8 {
+        self.codes.get(&code).map_or(0, |l| l.iter().filter(|w| w.names.iter().all(|n| have.contains(n))).fold(0, |a, w| a | w.how))
+    }
+
+    /// Dasselbe für den Wert eines Attributs: zählt nur, wo der Vergleich jetzt anders ausgeht.
+    pub fn value(&self, name: &str, old: Option<&str>, new: Option<&str>, have: &[u32]) -> u8 {
+        let Some(l) = self.codes.get(&Sieve::code('[', name)) else { return 0 };
+        let on = |w: &Wake, v: Option<&str>| v.is_some_and(|v| w.test.as_ref().is_none_or(|t| fits(t.0, &t.1, t.2, v)));
+        l.iter().filter(|w| on(w, old) != on(w, new) && w.names.iter().all(|n| have.contains(n))).fold(0, |a, w| a | w.how)
+    }
+}
+
+/// Tag, Klassen, Kennung und Attribute, die ein Element an dieser Stelle tragen muss
+fn names(compound: &[Part]) -> Vec<u32> {
+    compound.iter().filter(|p| !matches!(p, Part::State(_))).filter_map(Part::code).collect()
+}
+
+fn fits(op: char, value: &str, fold: bool, have: &str) -> bool {
+    let low = fold.then(|| (have.to_lowercase(), value.to_lowercase()));
+    let (h, v) = low.as_ref().map_or((have, value), |l| (&l.0, &l.1));
+    match op {
+        '?' => true,
+        '=' => h == v,
+        '~' => h.split_ascii_whitespace().any(|w| w == v),
+        '|' => h == v || h.strip_prefix(v).is_some_and(|r| r.starts_with('-')),
+        '^' => !v.is_empty() && h.starts_with(v),
+        '$' => !v.is_empty() && h.ends_with(v),
+        _ => !v.is_empty() && h.contains(v),
+    }
+}
+
+/// Alle Namen eines Elements, wie `Spread` sie kennt
+pub fn codes(dom: &Dom, id: Id) -> Vec<u32> {
+    let mut out = vec![Sieve::code('<', dom.tag(id))];
+    if let Kind::Element { attrs, .. } = &dom.node(id).kind {
+        for (n, v) in attrs {
+            out.push(Sieve::code('[', n));
+            match n.as_str() {
+                "id" => out.push(Sieve::code('#', v)),
+                "class" => out.extend(v.split_ascii_whitespace().map(|c| Sieve::code('.', c))),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+impl Part {
+    fn code(&self) -> Option<u32> {
+        Some(match self {
+            Part::Tag(n) => Sieve::code('<', n),
+            Part::Id(n) => Sieve::code('#', n),
+            Part::Class(n) => Sieve::code('.', n),
+            Part::Attr { name, .. } => Sieve::code('[', name),
+            Part::State(n) => Sieve::code(':', n),
+            _ => return None,
+        })
+    }
+}
+
+/// Grobes Sieb über Tags, Klassen und Kennungen aller Vorfahren: Sagt es Nein, kommt der Name dort sicher nicht vor.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Sieve([u64; 16]);
+
+impl Sieve {
+    pub fn code(kind: char, name: &str) -> u32 {
+        name.bytes().fold((0x811c_9dc5 ^ kind as u32).wrapping_mul(0x0100_0193), |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+    }
+
+    pub fn add(&mut self, dom: &Dom, id: Id) {
+        let mut put = |h: u32| {
+            for h in [h, h >> 12] {
+                self.0[(h >> 6 & 15) as usize] |= 1 << (h & 63);
+            }
+        };
+        put(Sieve::code('<', dom.tag(id)));
+        if let Some(i) = dom.attr(id, "id") {
+            put(Sieve::code('#', i));
+        }
+        for c in dom.attr(id, "class").unwrap_or("").split_ascii_whitespace() {
+            put(Sieve::code('.', c));
+        }
+    }
+
+    pub fn may(&self, needs: &[u32]) -> bool {
+        needs.iter().all(|h| [*h, h >> 12].iter().all(|h| self.0[(h >> 6 & 15) as usize] >> (h & 63) & 1 == 1))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Key<'a> {
     Id(&'a str),
     Class(&'a str),
     Tag(&'a str),
+    Attr(&'a str),
     Any,
 }
 
@@ -651,18 +854,7 @@ fn part(p: &Part, dom: &Dom, id: Id, env: &Env) -> bool {
         Part::Id(i) => dom.attr(id, "id") == Some(i),
         Part::Class(c) => dom.has_class(id, c),
         Part::Attr { name, value, .. } if name == "%host" => dom.shadow(id).is_some() && value.parse() == Ok(id),
-        Part::Attr { name, op, value, fold } => dom.attr(id, name).is_some_and(|have| {
-            let (h, v) = if *fold { (have.to_lowercase(), value.to_lowercase()) } else { (have.to_string(), value.clone()) };
-            match op {
-                '?' => true,
-                '=' => h == v,
-                '~' => h.split_ascii_whitespace().any(|w| w == v),
-                '|' => h == v || h.strip_prefix(&v).is_some_and(|r| r.starts_with('-')),
-                '^' => !v.is_empty() && h.starts_with(&v),
-                '$' => !v.is_empty() && h.ends_with(&v),
-                _ => !v.is_empty() && h.contains(&v),
-            }
-        }),
+        Part::Attr { name, op, value, fold } => dom.attr(id, name).is_some_and(|have| fits(*op, value, *fold, have)),
         Part::Is(l) => l.iter().any(|s| s.matches(dom, id, env)),
         Part::Not(l) => !l.iter().any(|s| s.matches(dom, id, env)),
         Part::Has(l) => l.iter().any(|s| {
