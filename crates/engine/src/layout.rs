@@ -1856,7 +1856,9 @@ impl<'n> Lines<'_, 'n> {
                 let space = if c.ends_with(' ') { fonts.shape(" ", &picks, s.font_size, s.letter_spacing, s.word_spacing).1 * (c.len() - c.trim_end_matches(' ').len()) as f32 } else { 0.0 };
                 let begun = self.line.iter().any(|p| p.w > 0.0 && p.space >= 0.0);
                 let over = self.x + w - space > self.free.1 + 0.01;
-                if over && s.wrap {
+                // Vor einem Stück, das selbst nicht umbricht, darf die Zeile trotzdem enden.
+                let before = !s.wrap && fresh && self.line.iter().rev().find(|p| p.space >= 0.0).is_some_and(|p| p.frag.style.wrap);
+                if over && (s.wrap || before) {
                     if begun && self.may_break() {
                         self.finish(false);
                         if self.done {
@@ -1883,7 +1885,7 @@ impl<'n> Lines<'_, 'n> {
                             continue;
                         }
                     }
-                    if s.break_word && c.chars().count() > 1 {
+                    if s.wrap && s.break_word && c.chars().count() > 1 {
                         // Mitten im Wort trennen
                         let mut at = c.chars().next().map_or(0, char::len_utf8);
                         for (i, _) in c.char_indices().skip(1) {
@@ -2210,6 +2212,12 @@ mod tests {
         check("<div style='display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));width:480px'><i id=a style='height:9px'></i><i id=b></i><i></i><i id=d style='height:9px'></i></div>", &[("a", "0 0 160 9"), ("b", "160 0 160 9"), ("d", "0 9 160 9")]);
         check("<div style='display:grid;grid-template:\"k k\" 30px \"n h\" 1fr / 200px 1fr;height:300px'><i id=h style='grid-area:h'></i><i id=k style='grid-area:k'></i><i id=n style='grid-area:n'></i></div>", &[("k", "0 0 800 30"), ("n", "0 30 200 270"), ("h", "200 30 600 270")]);
         check("<div style='display:grid;place-items:center;height:100px'><i id=a style='width:10px;height:10px'></i></div>", &[("a", "395 45 10 10")]);
+    }
+
+    #[test]
+    fn unbroken_parts_start_a_new_line() {
+        let l = lay("<div style='width:100px'>eins zwei <span id=a style='white-space:nowrap'>drei vier fünf</span></div><div style='width:60px;white-space:nowrap'>eins zwei <span id=b>drei vier fünf</span></div>");
+        assert!(l["a"].starts_with("0 25 ") && !l["b"].starts_with("0 "), "{} {}", l["a"], l["b"]);
     }
 
     #[test]

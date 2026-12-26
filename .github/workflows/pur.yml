@@ -50,7 +50,6 @@ jobs:
   # Das bisherige Oxide sieht davon nichts: Es schaut nur auf die als neueste markierte Veröffentlichung.
   veroeffentlichen:
     needs: [engine, windows]
-    if: false # erst einschalten, wenn die Prüfungen auf echtem Windows bestanden sind
     runs-on: ubuntu-latest
     permissions: { contents: write, actions: read }
     steps:
